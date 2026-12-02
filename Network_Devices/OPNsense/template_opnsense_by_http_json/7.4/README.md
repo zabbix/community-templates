@@ -357,18 +357,30 @@ not per-run exit codes; this discovery therefore does not assert that a command 
 | ------------------------------- | ----------------------------------------- | ---- | --------------------------------------------------------------- |
 | Gateway Address {#GWSTATUSNAME} | `opns.gw.status.address[{#GWSTATUSNAME}]` | –    | Gateway IP address.                                             |
 | Gateway Status {#GWSTATUSNAME}  | `opns.gw.status.status[{#GWSTATUSNAME}]`  | –    | Translated status string (e.g. "Online").                       |
-| Gateway RTT {#GWSTATUSNAME}     | `opns.gw.status.delay[{#GWSTATUSNAME}]`   | ms   | Round-trip time. Returns 9999 if monitoring is disabled.        |
-| Gateway RTTd {#GWSTATUSNAME}    | `opns.gw.status.stddev[{#GWSTATUSNAME}]`  | ms   | RTT standard deviation. Returns 9999 if monitoring is disabled. |
-| Gateway loss {#GWSTATUSNAME}    | `opns.gw.status.loss[{#GWSTATUSNAME}]`    | %    | Packet loss percentage. Returns 9999 if monitoring is disabled. |
+| Gateway Native Status {#GWSTATUSNAME} | `opns.gw.status.native[{#GWSTATUSNAME}]` | - | Native, language-independent OPNsense gateway status. |
+| Gateway Monitoring Enabled {#GWSTATUSNAME} | `opns.gw.monitor.enabled[{#GWSTATUSNAME}]` | - | 1 = monitoring enabled, 0 = monitoring disabled. |
+| Gateway RTT {#GWSTATUSNAME}     | `opns.gw.status.delay[{#GWSTATUSNAME}]`   | ms   | Round-trip time. Unavailable measurements are discarded.        |
+| Gateway RTTd {#GWSTATUSNAME}    | `opns.gw.status.stddev[{#GWSTATUSNAME}]`  | ms   | RTT standard deviation. Unavailable measurements are discarded. |
+| Gateway loss {#GWSTATUSNAME}    | `opns.gw.status.loss[{#GWSTATUSNAME}]`    | %    | Packet loss percentage. Unavailable measurements are discarded. |
 
 **Trigger Prototypes:**
 
 | Name                                              | Severity     | Description                                                                                                            |
 | ------------------------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| Gateway {#GWSTATUSNAME} Packet loss               | **Average**  | Packet loss > `{$OPNS.GW.MIN.PACKET.LOSS}` % for 5 min. Ignores the `9999` sentinel used when monitoring is disabled.  |
-| Gateway {#GWSTATUSNAME} High packet loss          | **High**     | Packet loss > `{$OPNS.GW.HIGH.PACKET.LOSS}` % for 5 min. Ignores the `9999` sentinel used when monitoring is disabled. |
-| Gateway {#GWSTATUSNAME} is down                   | **Disaster** | Packet loss > 99% for 5 min. Ignores the `9999` sentinel used when monitoring is disabled.                             |
-| Gateway Monitoring on {#GWSTATUSNAME} is disabled | **Average**  | All monitoring values return 9999 – gateway monitoring is not enabled in OPNsense.                                     |
+| Gateway {#GWSTATUSNAME} Packet loss               | **Average**  | Packet loss > `{$OPNS.GW.MIN.PACKET.LOSS}` % for 5 min. Requires enabled monitoring and recent measurements.  |
+| Gateway {#GWSTATUSNAME} High packet loss          | **High**     | Packet loss > `{$OPNS.GW.HIGH.PACKET.LOSS}` % for 5 min. Requires enabled monitoring and recent measurements. |
+| Gateway {#GWSTATUSNAME} is down                   | **Disaster** | Native gateway status is down and monitoring is enabled.                             |
+| Gateway Monitoring on {#GWSTATUSNAME} is disabled | **Info**  | The monitoring-enabled indicator is 0 – gateway monitoring is not enabled in OPNsense.                                     |
+
+**Gateway monitoring behaviour:**
+
+- Gateway-down detection uses the native OPNsense status rather than inferring failure from packet loss.
+- A down event is detected on the next successful API poll, without the previous five-minute delay.
+- Unavailable measurements are discarded. Previously collected valid measurements remain in history.
+- Intentionally unmonitored gateways remain discoverable.
+- Lost gateway discovery resources are retained for 30 days.
+- Short outages occurring entirely between API polls may not be detected.
+- Notification delays can be configured through Zabbix actions.
 
 ---
 
