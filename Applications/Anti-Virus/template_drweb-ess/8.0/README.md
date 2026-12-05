@@ -1,6 +1,6 @@
 # Dr.Web ESS events by SNMP traps
 
-[Русский](README.ru.md)
+[Русский](files/README.ru.md)
 
 A community Zabbix template for notifications sent by the central Dr.Web Enterprise Security Suite server. It receives SNMPv2c traps, decodes UTF-8 Hex-STRING values and creates problems with the affected station in the event name and `station` tag.
 
