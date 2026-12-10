@@ -1,0 +1,2250 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+  - uuid: 2bf7addda3bf477a84c5a5d91886ff0c
+    name: Templates/Backup
+  host_groups:
+  - uuid: d0927cd0f7364771a78bdd07ec8d47e7
+    name: VSPC tenants
+  templates:
+  - uuid: c88157e7505d4276955589621c1601a4
+    template: Veeam VSPC Collector
+    name: Veeam VSPC Collector
+    description: |-
+      Monitor Veeam Service Provider Console 9.2 (REST API 3.6.2) with the companion Python collector.
+      1. Import both templates together. Create one enabled host for the VSPC and link Veeam VSPC Collector.
+      2. On the Zabbix server or proxy, install Python 3.10+ and zabbix_sender. Configure the collector with the VSPC HTTPS URL, a read-only token file, the Zabbix receiver and the central host technical name.
+      3. The templates include {$VSPC.RETRY.GRACE} with a 30m default. Change the macro on the tenant template to apply a different default.
+      4. Run collect.py CONFIG --check, then schedule collect.py CONFIG every 5 minutes. Discovered tenants inherit this host's monitoring location.
+      5. Both templates set {$VSPC.SENDER.HOSTS} to 127.0.0.1. Change it on both templates if the sender uses a different source address. Configure notifications for scope=coverage-change and operational scopes. Close informational coverage events manually in Monitoring > Problems.
+      See the integration README for configuration, defaults, supported coverage, and troubleshooting.
+      Open the host dashboards for graphs. Filter Latest data by integration and component, and Problems by scope and company.
+    groups:
+    - name: Templates/Backup
+    vendor:
+      name: Community
+      version: 1.1.1
+    macros:
+    - macro: '{$VSPC.SENDER.HOSTS}'
+      value: 127.0.0.1
+      description: Source IP addresses or CIDR ranges allowed to send collector data. Use 127.0.0.1 when the sender and receiver share the same network namespace.
+    - macro: '{$VSPC.RETRY.GRACE}'
+      value: 30m
+      description: Grace period before alerting on a failed backup job. Use 0 to alert on the first observed failure.
+    - macro: '{$VSPC.STALE}'
+      value: 20m
+      description: Maximum time between successful snapshots.
+    items:
+    - uuid: 3bfcc8ea19ea4d6bb36ea5283ae2caee
+      name: Collector last success
+      type: TRAP
+      key: vspc.collector.heartbeat
+      delay: '0'
+      history: 90d
+      value_type: UNSIGNED
+      units: unixtime
+      allowed_hosts: '{$VSPC.SENDER.HOSTS}'
+      trends: 730d
+      triggers:
+      - uuid: 2bb1a6d58f564c1ca4d8169c020efa76
+        name: VSPC collector has stopped reporting
+        expression: nodata(/Veeam VSPC Collector/vspc.collector.heartbeat,{$VSPC.STALE})=1
+        priority: HIGH
+        tags:
+        - tag: scope
+          value: collector
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: collector
+      tags:
+      - tag: integration
+        value: veeam-vspc
+      - tag: component
+        value: collector
+    - uuid: 99fcbbf775974062977f6949d4e3ae57
+      name: Backup coverage change
+      type: TRAP
+      key: vspc.coverage.event
+      delay: '0'
+      history: 90d
+      value_type: TEXT
+      allowed_hosts: '{$VSPC.SENDER.HOSTS}'
+      trends: '0'
+      triggers:
+      - uuid: acbcdb35713b4510b791185cdd626ee3
+        name: VSPC backup coverage changed
+        expression: length(last(/Veeam VSPC Collector/vspc.coverage.event))>0
+        priority: INFO
+        tags:
+        - tag: scope
+          value: coverage-change
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: coverage-change
+        event_name: 'VSPC coverage: {ITEM.VALUE1}'
+        opdata: '{ITEM.VALUE1}'
+        recovery_mode: NONE
+        type: MULTIPLE
+        manual_close: 'YES'
+      tags:
+      - tag: integration
+        value: veeam-vspc
+      - tag: component
+        value: coverage-change
+    - uuid: 481d1259739047ffbe18e84647c06a83
+      name: Rejected tenant snapshots
+      type: TRAP
+      key: vspc.collector.rejected
+      delay: '0'
+      history: 90d
+      value_type: UNSIGNED
+      allowed_hosts: '{$VSPC.SENDER.HOSTS}'
+      trends: 730d
+      triggers:
+      - uuid: bef809c556504e6fa22ece0265f85dab
+        name: VSPC tenant snapshot delivery failures persist
+        expression: min(/Veeam VSPC Collector/vspc.collector.rejected,#3)>0 and count(/Veeam VSPC Collector/vspc.collector.rejected,15m)>=3
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: collector
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: collector
+      tags:
+      - tag: integration
+        value: veeam-vspc
+      - tag: component
+        value: collector
+    discovery_rules:
+    - uuid: a5364e72e1d44c6486ed07e22ea2603d
+      name: VSPC company discovery
+      type: TRAP
+      key: vspc.companies.discovery
+      delay: '0'
+      allowed_hosts: '{$VSPC.SENDER.HOSTS}'
+      lifetime_type: DELETE_NEVER
+      enabled_lifetime_type: DISABLE_NEVER
+      host_prototypes:
+      - uuid: 4c8c052165034b8a809023ee67685ada
+        host: VSPC tenant {#COMPANY.UID}
+        name: VSPC tenant {#COMPANY.NAME} [{#COMPANY.UID}]
+        group_links:
+        - group:
+            name: VSPC tenants
+        templates:
+        - name: Veeam VSPC Tenant
+        tags:
+        - tag: company_uid
+          value: '{#COMPANY.UID}'
+        - tag: company
+          value: '{#COMPANY.NAME}'
+    tags:
+    - tag: integration
+      value: veeam-vspc
+    - tag: role
+      value: collector
+    dashboards:
+    - uuid: 26161ea319a64f52b184acab6bc92576
+      name: VSPC collector
+      pages:
+      - name: Collection and coverage
+        widgets:
+        - type: item
+          name: Last successful collection
+          x: '0'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Veeam VSPC Collector
+              key: vspc.collector.heartbeat
+          - type: STRING
+            name: reference
+            value: VCAAA
+        - type: item
+          name: Rejected snapshots
+          x: '18'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Veeam VSPC Collector
+              key: vspc.collector.rejected
+          - type: STRING
+            name: reference
+            value: VCAAB
+        - type: graph
+          name: Rejected snapshots over time
+          x: '0'
+          y: '3'
+          width: '72'
+          height: '5'
+          fields:
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: Veeam VSPC Collector
+              name: Rejected tenant snapshots
+          - type: STRING
+            name: reference
+            value: VCAAC
+        - type: problems
+          name: Coverage changes awaiting review
+          x: '0'
+          y: '8'
+          width: '36'
+          height: '6'
+          fields:
+          - type: INTEGER
+            name: show
+            value: '3'
+          - type: INTEGER
+            name: show_tags
+            value: '3'
+          - type: STRING
+            name: tag_priority
+            value: scope,company,component
+          - type: STRING
+            name: tags.0.tag
+            value: scope
+          - type: INTEGER
+            name: tags.0.operator
+            value: '1'
+          - type: STRING
+            name: tags.0.value
+            value: coverage-change
+          - type: STRING
+            name: reference
+            value: VCAAD
+        - type: problems
+          name: Collector problems
+          x: '36'
+          y: '8'
+          width: '36'
+          height: '6'
+          fields:
+          - type: INTEGER
+            name: show
+            value: '3'
+          - type: INTEGER
+            name: show_tags
+            value: '3'
+          - type: STRING
+            name: tag_priority
+            value: scope,company,component
+          - type: STRING
+            name: tags.0.tag
+            value: scope
+          - type: INTEGER
+            name: tags.0.operator
+            value: '1'
+          - type: STRING
+            name: tags.0.value
+            value: collector
+          - type: STRING
+            name: reference
+            value: VCAAE
+  - uuid: ab113e08a4b8457f8a5d31d285e1aaaf
+    template: Veeam VSPC Tenant
+    name: Veeam VSPC Tenant
+    description: |-
+      Automatically linked by the Veeam VSPC Collector template.
+      Override {$VSPC.RPO.MAX} and {$VSPC.RETENTION.MIN.POINTS} on a discovered tenant host to match its policy. A value of 0 disables that check. The default for {$VSPC.RETRY.GRACE} is 30m.
+      The collector sends jobs, workload protection, cloud quotas, license consumption, software versions and VSPC alarms. Required machine inventory is configured in the collector by company UID.
+      Use Latest data and Problems filtered by tenant. The global discovery, startup instructions and event triggers are on Veeam VSPC Collector.
+      Open the host dashboards for graphs. Filter Latest data by integration and component, and Problems by scope and company.
+    groups:
+    - name: Templates/Backup
+    vendor:
+      name: Community
+      version: 1.1.1
+    macros:
+    - macro: '{$VSPC.SENDER.HOSTS}'
+      value: 127.0.0.1
+      description: Source IP addresses or CIDR ranges allowed to send collector data. Use 127.0.0.1 when the sender and receiver share the same network namespace.
+    - macro: '{$VSPC.RETRY.GRACE}'
+      value: 30m
+      description: Grace period before alerting on a failed backup job. Use 0 to alert on the first observed failure.
+    - macro: '{$VSPC.STALE}'
+      value: 20m
+      description: Maximum time between successful snapshots.
+    - macro: '{$VSPC.RPO.MAX}'
+      value: 48h
+      description: Maximum age of the latest usable restore point; 0 disables.
+    - macro: '{$VSPC.RETENTION.MIN.POINTS}'
+      value: '7'
+      description: Minimum known restore points per destination; 0 disables.
+    - macro: '{$VSPC.QUOTA.WARN}'
+      value: '80'
+      description: Storage quota warning percentage.
+    - macro: '{$VSPC.QUOTA.HIGH}'
+      value: '90'
+      description: Storage quota high percentage.
+    - macro: '{$VSPC.LICENSE.MAX.POINTS}'
+      value: '0'
+      description: Contracted rental points; 0 disables.
+    - macro: '{$VSPC.LICENSE.EXPIRY.WARN}'
+      value: 30d
+      description: License expiry warning window.
+    items:
+    - uuid: 34fb224fe94c4bb4aa8ccf8aa41d88c9
+      name: Tenant monitoring snapshot
+      type: TRAP
+      key: vspc.snapshot
+      delay: '0'
+      history: '0'
+      value_type: TEXT
+      allowed_hosts: '{$VSPC.SENDER.HOSTS}'
+      trends: '0'
+      tags:
+      - tag: integration
+        value: veeam-vspc
+      - tag: component
+        value: collector
+    - uuid: 5ac1487da4474e4baa2b2eae3e75997c
+      name: Last successful tenant snapshot
+      type: DEPENDENT
+      key: vspc.snapshot.timestamp
+      history: 90d
+      value_type: UNSIGNED
+      units: unixtime
+      trends: 730d
+      master_item:
+        key: vspc.snapshot
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.collected
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: integration
+        value: veeam-vspc
+      - tag: component
+        value: collector
+    - uuid: d26af5fbd06b42bbb042a102caf5725c
+      name: VMs with backup records
+      type: DEPENDENT
+      key: vspc.summary.vms
+      history: 90d
+      value_type: UNSIGNED
+      trends: 730d
+      master_item:
+        key: vspc.snapshot
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.summary.vms
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: integration
+        value: veeam-vspc
+      - tag: component
+        value: inventory
+    - uuid: 0c33f814c7fe4b4ba8eff88688337455
+      name: Computers with backup records
+      type: DEPENDENT
+      key: vspc.summary.computers
+      history: 90d
+      value_type: UNSIGNED
+      trends: 730d
+      master_item:
+        key: vspc.snapshot
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.summary.computers
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: integration
+        value: veeam-vspc
+      - tag: component
+        value: inventory
+    - uuid: 344a6fed758048868ecde9076dfd3ee7
+      name: Agents in inventory
+      type: DEPENDENT
+      key: vspc.summary.agents
+      history: 90d
+      value_type: UNSIGNED
+      trends: 730d
+      master_item:
+        key: vspc.snapshot
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.summary.agents
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: integration
+        value: veeam-vspc
+      - tag: component
+        value: inventory
+    - uuid: 445379576cd5473fa6d292aa6dbac28b
+      name: Cloud Connect tenants
+      type: DEPENDENT
+      key: vspc.summary.tenants
+      history: 90d
+      value_type: UNSIGNED
+      trends: 730d
+      master_item:
+        key: vspc.snapshot
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.summary.tenants
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: integration
+        value: veeam-vspc
+      - tag: component
+        value: cloud-connect
+    - uuid: e6d99052fcf64a6a9b802a374a9e2385
+      name: License usage available
+      type: DEPENDENT
+      key: vspc.summary.license_reported
+      history: 90d
+      value_type: UNSIGNED
+      trends: 730d
+      master_item:
+        key: vspc.snapshot
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.summary.license_reported
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: integration
+        value: veeam-vspc
+      - tag: component
+        value: licensing
+    - uuid: 5b24c65c307c4fdca26308b421731655
+      name: Reported rental points
+      type: DEPENDENT
+      key: vspc.summary.license_points
+      history: 90d
+      value_type: FLOAT
+      trends: 730d
+      master_item:
+        key: vspc.snapshot
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.summary.license_points
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: integration
+        value: veeam-vspc
+      - tag: component
+        value: licensing
+    discovery_rules:
+    - uuid: 54be3f81b88941aaac8617e5429f2ca1
+      name: Backup job discovery
+      type: DEPENDENT
+      key: vspc.jobs.discovery
+      master_item:
+        key: vspc.snapshot
+      lifetime_type: DELETE_NEVER
+      enabled_lifetime_type: DISABLE_AFTER
+      enabled_lifetime: 1d
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |-
+          var rows = JSON.parse(value).jobs;
+          return JSON.stringify(Object.keys(rows).map(function (id) {
+              return {"{#ID}": id, "{#NAME}": rows[id].name};
+          }));
+      item_prototypes:
+      - uuid: f7016cdff33e4928988dab47a5a79e7d
+        name: '{#NAME}: result'
+        type: DEPENDENT
+        key: vspc.jobs.status[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.jobs['{#ID}'].status
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: backup-job
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: aebcb96d6d514cbbbf6dbf2575f415dd
+        name: '{#NAME}: enabled'
+        type: DEPENDENT
+        key: vspc.jobs.enabled[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.jobs['{#ID}'].enabled
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: backup-job
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: fff97f1a4cdc48dbb0c479de26872d80
+        name: '{#NAME}: last run'
+        type: DEPENDENT
+        key: vspc.jobs.last_run[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        units: unixtime
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.jobs['{#ID}'].last_run
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: backup-job
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: a4054a7e1ca04d98999510cda2d97546
+        name: '{#NAME}: last completion'
+        type: DEPENDENT
+        key: vspc.jobs.last_end[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        units: unixtime
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.jobs['{#ID}'].last_end
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: backup-job
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 9e7913d609f14d82a1bc0fa6fc383c4a
+        name: '{#NAME}: duration'
+        type: DEPENDENT
+        key: vspc.jobs.duration[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        units: s
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.jobs['{#ID}'].duration
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: backup-job
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: b826b5b033114405ba114cc74da2881c
+        name: '{#NAME}: first observed failure'
+        type: DEPENDENT
+        key: vspc.jobs.failed_since[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        units: unixtime
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.jobs['{#ID}'].failed_since
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: backup-job
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: b6fa0eade49d48ffb500b059fb6b4aa5
+        name: '{#NAME}: transferred'
+        type: DEPENDENT
+        key: vspc.jobs.transferred[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        units: B
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.jobs['{#ID}'].transferred
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: backup-job
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: ac4748c0f78746f5b410c45144597aa6
+        name: '{#NAME}: failure details'
+        type: DEPENDENT
+        key: vspc.jobs.message[{#ID}]
+        history: 90d
+        value_type: TEXT
+        trends: '0'
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.jobs['{#ID}'].message
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: backup-job
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      trigger_prototypes:
+      - uuid: b9a0a4bd1995485ebf74e2054e5a2336
+        name: '{#NAME}: backup job failure persists'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.jobs.status[{#ID}],{$VSPC.STALE})=0 and
+          (last(/Veeam VSPC Tenant/vspc.jobs.enabled[{#ID}])=1 and last(/Veeam VSPC Tenant/vspc.jobs.status[{#ID}])=3 and last(/Veeam VSPC Tenant/vspc.jobs.failed_since[{#ID}])>0
+          and now()-last(/Veeam VSPC Tenant/vspc.jobs.failed_since[{#ID}]) >= {$VSPC.RETRY.GRACE})
+        priority: HIGH
+        tags:
+        - tag: scope
+          value: backup-job
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: backup-job
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+        recovery_mode: RECOVERY_EXPRESSION
+        recovery_expression: last(/Veeam VSPC Tenant/vspc.jobs.failed_since[{#ID}])=0 or last(/Veeam VSPC Tenant/vspc.jobs.enabled[{#ID}])=0 or nodata(/Veeam VSPC
+          Tenant/vspc.jobs.status[{#ID}],{$VSPC.STALE})=1
+      - uuid: 79c52095dba34fe592f6e93ef0beb296
+        name: '{#NAME}: backup job completed with warnings'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.jobs.status[{#ID}],{$VSPC.STALE})=0 and
+          (last(/Veeam VSPC Tenant/vspc.jobs.enabled[{#ID}])=1 and last(/Veeam VSPC Tenant/vspc.jobs.status[{#ID}])=2)
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: backup-job
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: backup-job
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      graph_prototypes:
+      - uuid: 2348690725194cc8a05590a438229f2a
+        name: '{#NAME}: Job result'
+        graph_items:
+        - color: 7141A8
+          item:
+            host: Veeam VSPC Tenant
+            key: vspc.jobs.status[{#ID}]
+          sortorder: '0'
+          drawtype: BOLD_LINE
+        ymin_type_1: FIXED
+        yaxismin: '0'
+        ymax_type_1: FIXED
+        yaxismax: '4'
+      - uuid: bf227bdff0924d27ab80e7109d36a5ff
+        name: '{#NAME}: Job duration'
+        graph_items:
+        - color: 215AA8
+          item:
+            host: Veeam VSPC Tenant
+            key: vspc.jobs.duration[{#ID}]
+          sortorder: '0'
+        ymin_type_1: FIXED
+        yaxismin: '0'
+      - uuid: 7a25a1daa8674287bb60fc187a9fee73
+        name: '{#NAME}: Transferred data'
+        graph_items:
+        - color: 00866C
+          item:
+            host: Veeam VSPC Tenant
+            key: vspc.jobs.transferred[{#ID}]
+          sortorder: '0'
+        ymin_type_1: FIXED
+        yaxismin: '0'
+    - uuid: 2f4206a3bfe44d5381ff255b34ac3296
+      name: Cloud Connect quota discovery
+      type: DEPENDENT
+      key: vspc.quotas.discovery
+      master_item:
+        key: vspc.snapshot
+      lifetime_type: DELETE_NEVER
+      enabled_lifetime_type: DISABLE_AFTER
+      enabled_lifetime: 1d
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |-
+          var rows = JSON.parse(value).quotas;
+          return JSON.stringify(Object.keys(rows).map(function (id) {
+              return {"{#ID}": id, "{#NAME}": rows[id].name};
+          }));
+      item_prototypes:
+      - uuid: e2ce8ac327ce40c1ac3d43259807f43b
+        name: '{#NAME}: storage quota'
+        type: DEPENDENT
+        key: vspc.quotas.capacity[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        units: B
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].capacity
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 1a522bacaf714e1f9258cc4b74b18213
+        name: '{#NAME}: storage used'
+        type: DEPENDENT
+        key: vspc.quotas.used[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        units: B
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].used
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: b13f9b51ba864de4aa46fad4a0da5ed8
+        name: '{#NAME}: storage headroom'
+        type: DEPENDENT
+        key: vspc.quotas.free[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        units: B
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].free
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: d47ebfeb05304e9494a753990557d487
+        name: '{#NAME}: usage counters available'
+        type: DEPENDENT
+        key: vspc.quotas.usage_known[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].usage_known
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 8bac16cfe81348a4ade76bba97c513bf
+        name: '{#NAME}: storage quota used'
+        type: DEPENDENT
+        key: vspc.quotas.percent[{#ID}]
+        history: 90d
+        value_type: FLOAT
+        units: '%'
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].percent
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: c281029d774c469fa7b0a16c69d45217
+        name: '{#NAME}: VM backups'
+        type: DEPENDENT
+        key: vspc.quotas.vm_backups[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].vm_backups
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 17fe350018384f98b13f2d15a1e7bb30
+        name: '{#NAME}: server backups'
+        type: DEPENDENT
+        key: vspc.quotas.server_backups[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].server_backups
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 54d7619789c44dd2b06da31e061b1325
+        name: '{#NAME}: workstation backups'
+        type: DEPENDENT
+        key: vspc.quotas.workstation_backups[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].workstation_backups
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: c0ca7fc99d374431b47a5cd6b4ad87d6
+        name: '{#NAME}: VM quota'
+        type: DEPENDENT
+        key: vspc.quotas.vm_quota[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].vm_quota
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: ee18e22ab6bd467fb1d50490a4e8a9e9
+        name: '{#NAME}: server quota'
+        type: DEPENDENT
+        key: vspc.quotas.server_quota[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].server_quota
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 34eaeebc8e7d498ca10db613961dee8d
+        name: '{#NAME}: workstation quota'
+        type: DEPENDENT
+        key: vspc.quotas.workstation_quota[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].workstation_quota
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 539c154a57844b91b3ca464adfc65598
+        name: '{#NAME}: VM quota limited'
+        type: DEPENDENT
+        key: vspc.quotas.vm_limited[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].vm_limited
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 9e722e1d147043318ae0f9ae9a5acf4e
+        name: '{#NAME}: server quota limited'
+        type: DEPENDENT
+        key: vspc.quotas.server_limited[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].server_limited
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 64162eb2214341d281cb7bedfb0ae5d0
+        name: '{#NAME}: workstation quota limited'
+        type: DEPENDENT
+        key: vspc.quotas.workstation_limited[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.quotas['{#ID}'].workstation_limited
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      trigger_prototypes:
+      - uuid: 381ab374ea0342d7a9f90aba51897adf
+        name: '{#NAME}: cloud storage quota nearing limit'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.quotas.capacity[{#ID}],{$VSPC.STALE})=0
+          and (last(/Veeam VSPC Tenant/vspc.quotas.usage_known[{#ID}])=1 and last(/Veeam VSPC Tenant/vspc.quotas.capacity[{#ID}])>0 and last(/Veeam VSPC Tenant/vspc.quotas.percent[{#ID}])
+          >= {$VSPC.QUOTA.WARN} and last(/Veeam VSPC Tenant/vspc.quotas.percent[{#ID}]) < {$VSPC.QUOTA.HIGH})
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: quota
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 93909841e3804cedacee3a3332a29a31
+        name: '{#NAME}: cloud storage quota critical'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.quotas.capacity[{#ID}],{$VSPC.STALE})=0
+          and (last(/Veeam VSPC Tenant/vspc.quotas.usage_known[{#ID}])=1 and last(/Veeam VSPC Tenant/vspc.quotas.capacity[{#ID}])>0 and last(/Veeam VSPC Tenant/vspc.quotas.percent[{#ID}])
+          >= {$VSPC.QUOTA.HIGH})
+        priority: HIGH
+        tags:
+        - tag: scope
+          value: quota
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: a16a52cec44e4ec891c2ce0b6f96dd96
+        name: '{#NAME}: vm backup quota reached'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.quotas.capacity[{#ID}],{$VSPC.STALE})=0
+          and (last(/Veeam VSPC Tenant/vspc.quotas.vm_limited[{#ID}])=1 and last(/Veeam VSPC Tenant/vspc.quotas.vm_quota[{#ID}])>0 and last(/Veeam VSPC Tenant/vspc.quotas.vm_backups[{#ID}])
+          >= last(/Veeam VSPC Tenant/vspc.quotas.vm_quota[{#ID}]))
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: quota
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 7548e7948489429988bc2622a9ebe143
+        name: '{#NAME}: server backup quota reached'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.quotas.capacity[{#ID}],{$VSPC.STALE})=0
+          and (last(/Veeam VSPC Tenant/vspc.quotas.server_limited[{#ID}])=1 and last(/Veeam VSPC Tenant/vspc.quotas.server_quota[{#ID}])>0 and last(/Veeam VSPC Tenant/vspc.quotas.server_backups[{#ID}])
+          >= last(/Veeam VSPC Tenant/vspc.quotas.server_quota[{#ID}]))
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: quota
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: ec813a6364514bfbbafc86d9f6d6a003
+        name: '{#NAME}: workstation backup quota reached'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.quotas.capacity[{#ID}],{$VSPC.STALE})=0
+          and (last(/Veeam VSPC Tenant/vspc.quotas.workstation_limited[{#ID}])=1 and last(/Veeam VSPC Tenant/vspc.quotas.workstation_quota[{#ID}])>0 and last(/Veeam
+          VSPC Tenant/vspc.quotas.workstation_backups[{#ID}]) >= last(/Veeam VSPC Tenant/vspc.quotas.workstation_quota[{#ID}]))
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: quota
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: quota
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      graph_prototypes:
+      - uuid: 76e7c013f573418fbb2d79a1014980a3
+        name: '{#NAME}: Cloud storage quota and usage'
+        graph_items:
+        - color: 7141A8
+          item:
+            host: Veeam VSPC Tenant
+            key: vspc.quotas.capacity[{#ID}]
+          sortorder: '0'
+        - color: B83343
+          item:
+            host: Veeam VSPC Tenant
+            key: vspc.quotas.used[{#ID}]
+          sortorder: '1'
+        - color: 00866C
+          item:
+            host: Veeam VSPC Tenant
+            key: vspc.quotas.free[{#ID}]
+          sortorder: '2'
+        ymin_type_1: FIXED
+        yaxismin: '0'
+      - uuid: 9f1b89fd44de4ecf9257925f992d3297
+        name: '{#NAME}: Cloud storage quota utilization'
+        graph_items:
+        - color: B56D13
+          item:
+            host: Veeam VSPC Tenant
+            key: vspc.quotas.percent[{#ID}]
+          sortorder: '0'
+        ymin_type_1: FIXED
+        yaxismin: '0'
+    - uuid: 85b6a2844ded47199c7c2398c539d605
+      name: Protected and required workload discovery
+      type: DEPENDENT
+      key: vspc.workloads.discovery
+      master_item:
+        key: vspc.snapshot
+      lifetime_type: DELETE_NEVER
+      enabled_lifetime_type: DISABLE_AFTER
+      enabled_lifetime: 1d
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |-
+          var rows = JSON.parse(value).workloads;
+          return JSON.stringify(Object.keys(rows).map(function (id) {
+              return {"{#ID}": id, "{#NAME}": rows[id].name};
+          }));
+      item_prototypes:
+      - uuid: bb0bf5d35aa1469a971906ea70cd3917
+        name: '{#NAME}: latest restore point'
+        type: DEPENDENT
+        key: vspc.workloads.latest[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        units: unixtime
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.workloads['{#ID}'].latest
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: workload
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: aa82b160cf3543c28301fcd4215c5176
+        name: '{#NAME}: restore points'
+        type: DEPENDENT
+        key: vspc.workloads.points[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.workloads['{#ID}'].points
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: workload
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 28fede040d85480b874e0e5c94f3d4cf
+        name: '{#NAME}: restore point count available'
+        type: DEPENDENT
+        key: vspc.workloads.points_known[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.workloads['{#ID}'].points_known
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: workload
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 03b04e1fe6514dd5bffab78ffadec821
+        name: '{#NAME}: included in RPO check'
+        type: DEPENDENT
+        key: vspc.workloads.rpo_scope[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.workloads['{#ID}'].rpo_scope
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: workload
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 145232dfbab0402cb1ed831f1889e366
+        name: '{#NAME}: required by policy'
+        type: DEPENDENT
+        key: vspc.workloads.required[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.workloads['{#ID}'].required
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: workload
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 979cd03fc9c84d569903ff1ee105970e
+        name: '{#NAME}: in enabled backup job'
+        type: DEPENDENT
+        key: vspc.workloads.configured[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.workloads['{#ID}'].configured
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: workload
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 479716a662a04036867014867361854b
+        name: '{#NAME}: restore point age'
+        type: DEPENDENT
+        key: vspc.workloads.age[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        units: s
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.workloads['{#ID}'].latest
+          error_handler: DISCARD_VALUE
+        - type: JAVASCRIPT
+          parameters:
+          - |-
+            var timestamp = Number(value);
+            if (!isFinite(timestamp) || timestamp <= 0) {
+                throw "No restore point timestamp";
+            }
+            return Math.max(0, Math.floor(Date.now() / 1000) - timestamp);
+          error_handler: DISCARD_VALUE
+        description: Age in seconds at collection time. Samples without a known restore point are discarded.
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: workload
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      trigger_prototypes:
+      - uuid: d2e41350d7a44733a881f4250cb4985c
+        name: '{#NAME}: backup RPO exceeded'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.workloads.latest[{#ID}],{$VSPC.STALE})=0
+          and ({$VSPC.RPO.MAX}>0 and last(/Veeam VSPC Tenant/vspc.workloads.rpo_scope[{#ID}])=1 and last(/Veeam VSPC Tenant/vspc.workloads.configured[{#ID}])=1 and
+          (last(/Veeam VSPC Tenant/vspc.workloads.latest[{#ID}])=0 or now()-last(/Veeam VSPC Tenant/vspc.workloads.latest[{#ID}]) > {$VSPC.RPO.MAX}))
+        priority: HIGH
+        tags:
+        - tag: scope
+          value: rpo
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: workload
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: bd32596c5f3948d2ad15e29d9133718a
+        name: '{#NAME}: required workload missing from enabled jobs'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.workloads.latest[{#ID}],{$VSPC.STALE})=0
+          and (last(/Veeam VSPC Tenant/vspc.workloads.required[{#ID}])=1 and last(/Veeam VSPC Tenant/vspc.workloads.configured[{#ID}])=0)
+        priority: HIGH
+        tags:
+        - tag: scope
+          value: coverage
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: workload
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 3b9866b43ade4c7ea333491e3f6737b0
+        name: '{#NAME}: restore point count below minimum'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.workloads.latest[{#ID}],{$VSPC.STALE})=0
+          and ({$VSPC.RETENTION.MIN.POINTS}>0 and last(/Veeam VSPC Tenant/vspc.workloads.points_known[{#ID}])=1 and last(/Veeam VSPC Tenant/vspc.workloads.points[{#ID}])
+          < {$VSPC.RETENTION.MIN.POINTS})
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: retention
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: workload
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      graph_prototypes:
+      - uuid: be5af183423549b1854b4fd9549fc625
+        name: '{#NAME}: Restore point age'
+        graph_items:
+        - color: B83343
+          item:
+            host: Veeam VSPC Tenant
+            key: vspc.workloads.age[{#ID}]
+          sortorder: '0'
+        ymin_type_1: FIXED
+        yaxismin: '0'
+      - uuid: a6ff86c917314e768404b11d4f8e614f
+        name: '{#NAME}: Restore point count'
+        graph_items:
+        - color: 7141A8
+          item:
+            host: Veeam VSPC Tenant
+            key: vspc.workloads.points[{#ID}]
+          sortorder: '0'
+        ymin_type_1: FIXED
+        yaxismin: '0'
+    - uuid: 68f8e01eda2545ef95987e022d925fb1
+      name: VBR and agent discovery
+      type: DEPENDENT
+      key: vspc.versions.discovery
+      master_item:
+        key: vspc.snapshot
+      lifetime_type: DELETE_NEVER
+      enabled_lifetime_type: DISABLE_AFTER
+      enabled_lifetime: 1d
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |-
+          var rows = JSON.parse(value).versions;
+          return JSON.stringify(Object.keys(rows).map(function (id) {
+              return {"{#ID}": id, "{#NAME}": rows[id].name};
+          }));
+      item_prototypes:
+      - uuid: afed6007f7e04878ad89917cf86ab063
+        name: '{#NAME}: installed version'
+        type: DEPENDENT
+        key: vspc.versions.version[{#ID}]
+        history: 90d
+        value_type: CHAR
+        trends: '0'
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.versions['{#ID}'].version
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: version
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 47bd431c6ac643be9f564b0daef15abd
+        name: '{#NAME}: VSPC version status'
+        type: DEPENDENT
+        key: vspc.versions.status[{#ID}]
+        history: 90d
+        value_type: CHAR
+        trends: '0'
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.versions['{#ID}'].status
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: version
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 1d2e4fe1a08c4cafb8bbeed3baa209b4
+        name: '{#NAME}: application status'
+        type: DEPENDENT
+        key: vspc.versions.connection[{#ID}]
+        history: 90d
+        value_type: CHAR
+        trends: '0'
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.versions['{#ID}'].connection
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: version
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 04a20effe6d84c6e906929f7db747df5
+        name: '{#NAME}: update attention'
+        type: DEPENDENT
+        key: vspc.versions.attention[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.versions['{#ID}'].attention
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: version
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      trigger_prototypes:
+      - uuid: f95b210cd0474a9180d847798a2b2225
+        name: '{#NAME}: software update requires attention'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.versions.version[{#ID}],{$VSPC.STALE})=0
+          and (last(/Veeam VSPC Tenant/vspc.versions.attention[{#ID}])=1)
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: version
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: version
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 6f6f5e7bdc4549688a3f76e5ece6049d
+        name: '{#NAME}: software is disconnected or inaccessible'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.versions.version[{#ID}],{$VSPC.STALE})=0
+          and (find(/Veeam VSPC Tenant/vspc.versions.connection[{#ID}],,"iregexp","^(disconnected|inaccessible|offline)$")=1)
+        priority: HIGH
+        tags:
+        - tag: scope
+          value: connection
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: version
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+    - uuid: e85c0bb43faf45b4b836d09c98ffb61f
+      name: VBR license discovery
+      type: DEPENDENT
+      key: vspc.licenses.discovery
+      master_item:
+        key: vspc.snapshot
+      lifetime_type: DELETE_NEVER
+      enabled_lifetime_type: DISABLE_AFTER
+      enabled_lifetime: 1d
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |-
+          var rows = JSON.parse(value).licenses;
+          return JSON.stringify(Object.keys(rows).map(function (id) {
+              return {"{#ID}": id, "{#NAME}": rows[id].name};
+          }));
+      item_prototypes:
+      - uuid: 9b47ff3ffa304f268a40b037ce4cbae5
+        name: '{#NAME}: license expiration'
+        type: DEPENDENT
+        key: vspc.licenses.expires[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        units: unixtime
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.licenses['{#ID}'].expires
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: licensing
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 7dd9f19bb2d343c88edda238e9544eb5
+        name: '{#NAME}: license status'
+        type: DEPENDENT
+        key: vspc.licenses.status[{#ID}]
+        history: 90d
+        value_type: CHAR
+        trends: '0'
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.licenses['{#ID}'].status
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: licensing
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 643dacbc1e9c46fd85eb4210ba6abec2
+        name: '{#NAME}: license edition'
+        type: DEPENDENT
+        key: vspc.licenses.edition[{#ID}]
+        history: 90d
+        value_type: CHAR
+        trends: '0'
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.licenses['{#ID}'].edition
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: licensing
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      trigger_prototypes:
+      - uuid: 54fe0a8bd62a44eba6c08e6eb578e47f
+        name: '{#NAME}: license expiration approaching'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.licenses.expires[{#ID}],{$VSPC.STALE})=0
+          and (last(/Veeam VSPC Tenant/vspc.licenses.expires[{#ID}])>0 and last(/Veeam VSPC Tenant/vspc.licenses.expires[{#ID}])-now() <= {$VSPC.LICENSE.EXPIRY.WARN})
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: licensing
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: licensing
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: f57506fe74b94190b9b68b059e3219f0
+        name: '{#NAME}: VBR license status requires attention'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.licenses.expires[{#ID}],{$VSPC.STALE})=0
+          and (find(/Veeam VSPC Tenant/vspc.licenses.status[{#ID}],,"iregexp","^(error|warning|expired)$")=1)
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: licensing
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: licensing
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+    - uuid: e3c443d540ff49e1949ea55ae09b4044
+      name: VSPC alarm discovery
+      type: DEPENDENT
+      key: vspc.alarms.discovery
+      master_item:
+        key: vspc.snapshot
+      lifetime_type: DELETE_NEVER
+      enabled_lifetime_type: DISABLE_AFTER
+      enabled_lifetime: 1d
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |-
+          var rows = JSON.parse(value).alarms;
+          return JSON.stringify(Object.keys(rows).map(function (id) {
+              return {"{#ID}": id, "{#NAME}": rows[id].name};
+          }));
+      item_prototypes:
+      - uuid: e343bdac5c8742b796a15f70331a79c7
+        name: '{#NAME}: affected object'
+        type: DEPENDENT
+        key: vspc.alarms.object[{#ID}]
+        history: 90d
+        value_type: CHAR
+        trends: '0'
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.alarms['{#ID}'].object
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: veeam-alarm
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: d08f3d6f4f914896a0ddf703dc19fc52
+        name: '{#NAME}: active'
+        type: DEPENDENT
+        key: vspc.alarms.active[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.alarms['{#ID}'].active
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: veeam-alarm
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: ddb4ea83494e48de80df9a2c382c19e9
+        name: '{#NAME}: version alarm'
+        type: DEPENDENT
+        key: vspc.alarms.version[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.alarms['{#ID}'].version
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: veeam-alarm
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      trigger_prototypes:
+      - uuid: 2dc317c6b5084ea6871c6d332fd8b388
+        name: '{#NAME}: active VSPC version alarm'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.alarms.object[{#ID}],{$VSPC.STALE})=0 and
+          (last(/Veeam VSPC Tenant/vspc.alarms.active[{#ID}])=1 and last(/Veeam VSPC Tenant/vspc.alarms.version[{#ID}])=1)
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: version
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: veeam-alarm
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+    - uuid: c0ed9973e1744c629684749da016f555
+      name: Cloud Connect tenant discovery
+      type: DEPENDENT
+      key: vspc.cloud_tenants.discovery
+      master_item:
+        key: vspc.snapshot
+      lifetime_type: DELETE_NEVER
+      enabled_lifetime_type: DISABLE_AFTER
+      enabled_lifetime: 1d
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |-
+          var rows = JSON.parse(value).cloud_tenants;
+          return JSON.stringify(Object.keys(rows).map(function (id) {
+              return {"{#ID}": id, "{#NAME}": rows[id].name};
+          }));
+      item_prototypes:
+      - uuid: 84865a6856724f889f37ee6393e2afba
+        name: '{#NAME}: enabled'
+        type: DEPENDENT
+        key: vspc.cloud_tenants.enabled[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.cloud_tenants['{#ID}'].enabled
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: cloud-connect
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: d7596c5c91874a76baa113fb9d669c37
+        name: '{#NAME}: last activity'
+        type: DEPENDENT
+        key: vspc.cloud_tenants.last_active[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        units: unixtime
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.cloud_tenants['{#ID}'].last_active
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: cloud-connect
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      - uuid: 85845bba883941bb8409284d6eaaa58e
+        name: '{#NAME}: lease expiration'
+        type: DEPENDENT
+        key: vspc.cloud_tenants.expires[{#ID}]
+        history: 90d
+        value_type: UNSIGNED
+        units: unixtime
+        trends: 730d
+        master_item:
+          key: vspc.snapshot
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.cloud_tenants['{#ID}'].expires
+          error_handler: DISCARD_VALUE
+        tags:
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: cloud-connect
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+      trigger_prototypes:
+      - uuid: b2a8e78512d7447ba6b431117e13f35a
+        name: '{#NAME}: Cloud Connect lease expiration approaching'
+        expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and nodata(/Veeam VSPC Tenant/vspc.cloud_tenants.enabled[{#ID}],{$VSPC.STALE})=0
+          and (last(/Veeam VSPC Tenant/vspc.cloud_tenants.enabled[{#ID}])=1 and last(/Veeam VSPC Tenant/vspc.cloud_tenants.expires[{#ID}])>0 and last(/Veeam VSPC
+          Tenant/vspc.cloud_tenants.expires[{#ID}])-now() <= {$VSPC.LICENSE.EXPIRY.WARN})
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: cloud-connect
+        - tag: integration
+          value: veeam-vspc
+        - tag: component
+          value: cloud-connect
+        - tag: entity
+          value: '{#NAME}'
+        - tag: entity_id
+          value: '{#ID}'
+    tags:
+    - tag: integration
+      value: veeam-vspc
+    - tag: role
+      value: tenant
+    dashboards:
+    - uuid: 336d6ad076964ea3a8507ef1a085f0f3
+      name: VSPC tenant monitoring
+      pages:
+      - name: Overview
+        widgets:
+        - type: item
+          name: Last collection
+          x: '0'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Veeam VSPC Tenant
+              key: vspc.snapshot.timestamp
+          - type: STRING
+            name: reference
+            value: VTAAA
+        - type: item
+          name: VMs with backup
+          x: '18'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Veeam VSPC Tenant
+              key: vspc.summary.vms
+          - type: STRING
+            name: reference
+            value: VTAAB
+        - type: item
+          name: Computers with backup
+          x: '36'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Veeam VSPC Tenant
+              key: vspc.summary.computers
+          - type: STRING
+            name: reference
+            value: VTAAC
+        - type: item
+          name: Agents in inventory
+          x: '54'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Veeam VSPC Tenant
+              key: vspc.summary.agents
+          - type: STRING
+            name: reference
+            value: VTAAD
+        - type: graph
+          name: Backup inventory
+          x: '0'
+          y: '3'
+          width: '36'
+          height: '5'
+          fields:
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: Veeam VSPC Tenant
+              name: Backup inventory
+          - type: STRING
+            name: reference
+            value: VTAAE
+        - type: graph
+          name: License consumption
+          x: '36'
+          y: '3'
+          width: '36'
+          height: '5'
+          fields:
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: Veeam VSPC Tenant
+              name: Veeam rental point usage
+          - type: STRING
+            name: reference
+            value: VTAAF
+        - type: problems
+          name: Tenant problems
+          x: '0'
+          y: '8'
+          width: '72'
+          height: '6'
+          fields:
+          - type: INTEGER
+            name: show
+            value: '3'
+          - type: INTEGER
+            name: show_tags
+            value: '3'
+          - type: STRING
+            name: tag_priority
+            value: scope,company,component
+          - type: STRING
+            name: reference
+            value: VTAAG
+      - name: Jobs and recovery
+        widgets:
+        - type: graphprototype
+          name: Job results
+          x: '0'
+          y: '0'
+          width: '36'
+          height: '6'
+          fields:
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Veeam VSPC Tenant
+              name: '{#NAME}: Job result'
+          - type: INTEGER
+            name: columns
+            value: '1'
+          - type: INTEGER
+            name: rows
+            value: '1'
+          - type: STRING
+            name: reference
+            value: VTBAA
+        - type: graphprototype
+          name: Job duration
+          x: '36'
+          y: '0'
+          width: '36'
+          height: '6'
+          fields:
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Veeam VSPC Tenant
+              name: '{#NAME}: Job duration'
+          - type: INTEGER
+            name: columns
+            value: '1'
+          - type: INTEGER
+            name: rows
+            value: '1'
+          - type: STRING
+            name: reference
+            value: VTBAB
+        - type: graphprototype
+          name: Restore point age
+          x: '0'
+          y: '6'
+          width: '36'
+          height: '6'
+          fields:
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Veeam VSPC Tenant
+              name: '{#NAME}: Restore point age'
+          - type: INTEGER
+            name: columns
+            value: '1'
+          - type: INTEGER
+            name: rows
+            value: '1'
+          - type: STRING
+            name: reference
+            value: VTBAC
+        - type: graphprototype
+          name: Restore points
+          x: '36'
+          y: '6'
+          width: '36'
+          height: '6'
+          fields:
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Veeam VSPC Tenant
+              name: '{#NAME}: Restore point count'
+          - type: INTEGER
+            name: columns
+            value: '1'
+          - type: INTEGER
+            name: rows
+            value: '1'
+          - type: STRING
+            name: reference
+            value: VTBAD
+      - name: Capacity and transfer
+        widgets:
+        - type: graphprototype
+          name: Cloud storage quota and usage
+          x: '0'
+          y: '0'
+          width: '36'
+          height: '6'
+          fields:
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Veeam VSPC Tenant
+              name: '{#NAME}: Cloud storage quota and usage'
+          - type: INTEGER
+            name: columns
+            value: '1'
+          - type: INTEGER
+            name: rows
+            value: '1'
+          - type: STRING
+            name: reference
+            value: VTCAA
+        - type: graphprototype
+          name: Cloud storage utilization
+          x: '36'
+          y: '0'
+          width: '36'
+          height: '6'
+          fields:
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Veeam VSPC Tenant
+              name: '{#NAME}: Cloud storage quota utilization'
+          - type: INTEGER
+            name: columns
+            value: '1'
+          - type: INTEGER
+            name: rows
+            value: '1'
+          - type: STRING
+            name: reference
+            value: VTCAB
+        - type: graphprototype
+          name: Transferred data by job
+          x: '0'
+          y: '6'
+          width: '72'
+          height: '6'
+          fields:
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Veeam VSPC Tenant
+              name: '{#NAME}: Transferred data'
+          - type: INTEGER
+            name: columns
+            value: '1'
+          - type: INTEGER
+            name: rows
+            value: '1'
+          - type: STRING
+            name: reference
+            value: VTCAC
+  triggers:
+  - uuid: 9c34c13e3fed4135835ae6e8ed03aa6b
+    name: Contracted Veeam rental points exceeded
+    expression: nodata(/Veeam VSPC Tenant/vspc.snapshot.timestamp,{$VSPC.STALE})=0 and {$VSPC.LICENSE.MAX.POINTS}>0 and last(/Veeam VSPC Tenant/vspc.summary.license_reported)=1
+      and last(/Veeam VSPC Tenant/vspc.summary.license_points) > {$VSPC.LICENSE.MAX.POINTS}
+    priority: WARNING
+    tags:
+    - tag: scope
+      value: licensing
+    - tag: integration
+      value: veeam-vspc
+    - tag: component
+      value: licensing
+  graphs:
+  - uuid: 25a37ca47c0a472d88dbacd1a640bbb0
+    name: Rejected tenant snapshots
+    graph_items:
+    - color: B83343
+      item:
+        host: Veeam VSPC Collector
+        key: vspc.collector.rejected
+      sortorder: '0'
+    ymin_type_1: FIXED
+    yaxismin: '0'
+  - uuid: 2db37378f1fb4e7fad0d3f67d34b8a62
+    name: Backup inventory
+    graph_items:
+    - color: 7141A8
+      item:
+        host: Veeam VSPC Tenant
+        key: vspc.summary.vms
+      sortorder: '0'
+    - color: 215AA8
+      item:
+        host: Veeam VSPC Tenant
+        key: vspc.summary.computers
+      sortorder: '1'
+    - color: 00866C
+      item:
+        host: Veeam VSPC Tenant
+        key: vspc.summary.agents
+      sortorder: '2'
+    ymin_type_1: FIXED
+    yaxismin: '0'
+  - uuid: 8947afd04a0d46448b117841fabbfb27
+    name: Veeam rental point usage
+    graph_items:
+    - color: B56D13
+      item:
+        host: Veeam VSPC Tenant
+        key: vspc.summary.license_points
+      sortorder: '0'
+    ymin_type_1: FIXED
+    yaxismin: '0'
