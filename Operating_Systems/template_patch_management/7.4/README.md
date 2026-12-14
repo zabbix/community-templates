@@ -19,6 +19,8 @@ One Zabbix template to see the **update status of all your Windows and Linux ser
 - 🆕 **Template for Zabbix 8.0** (only on my GitHub) and the newest template for Zabbix 7.4
 - 🚫 **Excluded updates** – updates and packages that are never installed, per host or from a Zabbix host macro
 - 🚨 **Forced update for a critical vulnerability** – update just the affected packages right away from Zabbix, also outside the maintenance window and also when they are excluded, with the reboot right away or in the next maintenance window
+- 🪟 **Forced KB updates on Windows** – the same host macro takes Windows KB numbers. Each host installs only the KBs Windows Update offers to it, so one list for all Windows versions can be set in the template. The setup wizards in this folder already support it.
+- 📊 **Global dashboard of all hosts for Zabbix 8.0** – an export with its summary host and template, ready to import
 - 🤖 **Ansible playbooks**, more scripts and the **full documentation** of all items, triggers and options
 
 ## ✨ Highlights
@@ -55,9 +57,9 @@ The **host dashboard is included in the template** and is imported with it (*Mon
 |:---:|:---:|:---:|
 | [![Host dashboard – overview](files/images/host_dashboard_1.png)](files/images/host_dashboard_1.png) | [![Host dashboard – categories and severity](files/images/host_dashboard_2.png)](files/images/host_dashboard_2.png) | [![Host dashboard – installs and history](files/images/host_dashboard_3.png)](files/images/host_dashboard_3.png) |
 
-### Global dashboard – on request 📨
+### Global dashboard – Zabbix 8.0 on my GitHub, Zabbix 7.4 on request 📨
 
-The **global dashboard of all hosts is not part of the template** (Zabbix can't export a global dashboard together with a template). **Write to me and I'll send it to you**, or help you fit it to your environment: 📧 [info@duprtech.sk](mailto:info@duprtech.sk)
+The **global dashboard of all hosts is not part of the template**, because Zabbix can't export a global dashboard together with a template. For **Zabbix 8.0**, my GitHub has the export of the dashboard with its summary host and template (folder `dashboard/`). Zabbix 7.4 can't import a global dashboard. For **Zabbix 7.4**, write to me and **I'll send you the procedure**, or help you fit it to your environment: 📧 [info@duprtech.sk](mailto:info@duprtech.sk)
 
 | Overview | All hosts | Reboot and installs |
 |:---:|:---:|:---:|
