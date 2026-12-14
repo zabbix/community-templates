@@ -20,7 +20,7 @@ One Zabbix template to see the **update status of all your Windows and Linux ser
 - 🚫 **Excluded updates** – updates and packages that are never installed, per host or from a Zabbix host macro
 - 🚨 **Forced update for a critical vulnerability** – update just the affected packages right away from Zabbix, also outside the maintenance window and also when they are excluded, with the reboot right away or in the next maintenance window
 - 🪟 **Forced KB updates on Windows** – the same host macro takes Windows KB numbers. Each host installs only the KBs Windows Update offers to it, so one list for all Windows versions can be set in the template. The setup wizards in this folder already support it.
-- 📊 **Global dashboard of all hosts for Zabbix 8.0** – an export with its summary host and template, ready to import
+- 📊 **Global dashboard of all hosts for Zabbix 7.4 and 8.0** – a Python script creates it through the Zabbix API, together with its summary host and a read-only API user and token
 - 🤖 **Ansible playbooks**, more scripts and the **full documentation** of all items, triggers and options
 
 ## ✨ Highlights
@@ -57,9 +57,15 @@ The **host dashboard is included in the template** and is imported with it (*Mon
 |:---:|:---:|:---:|
 | [![Host dashboard – overview](files/images/host_dashboard_1.png)](files/images/host_dashboard_1.png) | [![Host dashboard – categories and severity](files/images/host_dashboard_2.png)](files/images/host_dashboard_2.png) | [![Host dashboard – installs and history](files/images/host_dashboard_3.png)](files/images/host_dashboard_3.png) |
 
-### Global dashboard – Zabbix 8.0 on my GitHub, Zabbix 7.4 on request 📨
+### Global dashboard – Python script for Zabbix 7.4 and 8.0
 
-The **global dashboard of all hosts is not part of the template**, because Zabbix can't export a global dashboard together with a template. For **Zabbix 8.0**, my GitHub has the export of the dashboard with its summary host and template (folder `dashboard/`). Zabbix 7.4 can't import a global dashboard. For **Zabbix 7.4**, write to me and **I'll send you the procedure**, or help you fit it to your environment: 📧 [info@duprtech.sk](mailto:info@duprtech.sk)
+The **global dashboard of all hosts is not part of the template**, because a template can't carry a global dashboard. On my GitHub, the folder [`dashboard/`](https://github.com/DuprTECH/PatchBix-Zabbix-Patch-Management-Windows-Linux/tree/main/dashboard) has a Python script that creates it through the Zabbix API, on **Zabbix 7.4 and 8.0**:
+
+1. Import the summary template for your version from that folder (`template_patchbix_summary_7.4.yaml` or `template_patchbix_summary_8.0.yaml`).
+2. Create an API token of a Super admin user.
+3. Run `python3 patchbix_dashboard.py --create-api-user` with `ZABBIX_URL` and `ZABBIX_TOKEN` set. The script creates the summary host with the aggregate items, a read-only API user with its token for the summary template, and the dashboard.
+
+The full step by step guide is in the [README on GitHub](https://github.com/DuprTECH/PatchBix-Zabbix-Patch-Management-Windows-Linux#global-dashboard--zabbix-74-and-80-python-script). Need help with it? I'll set it up in your environment: 📧 [info@duprtech.sk](mailto:info@duprtech.sk)
 
 | Overview | All hosts | Reboot and installs |
 |:---:|:---:|:---:|
