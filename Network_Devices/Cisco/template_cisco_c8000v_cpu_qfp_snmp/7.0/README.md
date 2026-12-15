@@ -1,6 +1,9 @@
 # Cisco Catalyst 8000V CPU and QFP by SNMP
 
-## Release 7.0-1
+## Release 7.0-2
+
+This revision tolerates small polling delays, validates indexes and Counter64
+rates, and uses a two-column dashboard legend with room for 20 series.
 
 This community template monitors Cisco Catalyst 8000V running IOS XE in
 Autonomous Mode. One dashboard graph compares the one-minute CPU entity,
@@ -75,8 +78,11 @@ before the closing brace to configure recovery, e.g. `{$C8000V.QFP.HIGH.REC}`.
 | High | `{$C8000V.CPU.HIGH}` | `{$C8000V.QFP.HIGH}` | >85% for 3m | <80% |
 | Disaster | `{$C8000V.CPU.CRIT}` | `{$C8000V.QFP.CRIT}` | >95% for 1m | <90% |
 
-The trigger expressions check sample counts and the boundary of each
-window. Higher priorities suppress lower ones. A missing heartbeat for
+At 30s intervals, critical, high and warning require at least 3, 7 and 11
+samples in 62, 182 and 302 seconds, all strictly above the threshold.
+Counts scale with the configured interval. This allows limited timing jitter.
+It assumes periodic polling. Manual checks or backfilled samples may change
+the effective coverage. Higher priorities suppress lower ones. A missing heartbeat for
 three minutes suppresses load and coverage alerts. Missing complete batches
 on expected branches raise a warning after five minutes. EXPECT macros
 control warnings only. Performance history is 30 days and trends are 365 days.
@@ -84,7 +90,10 @@ control warnings only. Performance history is 30 days and trends are 365 days.
 ## Security and limitations
 
 Restrict SNMP access to the poller. Review item timestamps if a branch
-stops reporting. Missing and invalid samples are discarded. A five-second
+stops reporting. Missing and invalid samples are discarded. CPU coverage expects a physical
+mapping column. An explicit zero is valid and disables role attribution.
+A missing mapping can raise a coverage warning even if CPU data is present.
+Duplicate or malformed indexes invalidate that discovery batch. A five-second
 average sampled every 30 seconds can miss bursts.
 
 Data-plane polling can keep OS cores busy even with little traffic.
