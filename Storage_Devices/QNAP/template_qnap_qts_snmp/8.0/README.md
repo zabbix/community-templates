@@ -3,6 +3,7 @@
 Agentless monitoring for QNAP NAS running QTS, using Zabbix 8.0 SNMP walk master items, dependent items, calculated metrics and low-level discovery.
 
 **Author:** [zolnode (Zolpho)](https://github.com/Zolpho)  
+**Independent ARM/SNMPv3 testing and compatibility feedback:** [lesiulodz](https://github.com/lesiulodz)  
 **License:** MIT  
 **Development and feedback:** [zabbix-qnap-snmp](https://github.com/Zolpho/zabbix-qnap-snmp)
 
@@ -10,17 +11,18 @@ Agentless monitoring for QNAP NAS running QTS, using Zabbix 8.0 SNMP walk master
 
 - Zabbix 8.0 (tested with 8.0.0).
 - QNAP QTS with SNMP enabled and reachable from the Zabbix server or proxy.
-- A correctly configured SNMP interface on the host. SNMPv2c was tested; SNMPv3 with authentication and privacy is recommended where available but has not been validated with this template.
+- A correctly configured SNMP interface on the host. SNMPv2c was tested on both x86-64 models; SNMPv3 authPriv was independently validated on the ARM-based TS-231P2. Use authentication and privacy where supported.
 - No agent, custom NAS software, external checks or linked templates are required.
 
 ## Tested devices
 
-| Model | Firmware | Discovered items | Unsupported new items |
-|---|---|---:|---:|
-| TS-h886 | QTS 5.2.11.3661 | 1,210 | 0 |
-| TS-253D | QTS 5.2.10.3577 | 373 | 0 |
+| Model | Architecture | Firmware | SNMP | Discovery support | Validation |
+|---|---|---|---|---|---|
+| TS-h886 | x86-64 | QTS 5.2.11.3661 | v2c | 13/13 (RC1) | 1,210 discovered items, 0 unsupported; RC2 lab and live OID checks |
+| TS-253D | x86-64 | QTS 5.2.10.3577 | v2c | 13/13 (RC1) | 373 discovered items, 0 unsupported; RC2 lab and live OID checks |
+| TS-231P2 | ARM | QTS 5.2.10.3577 | v3 authPriv | 13/13 (RC2) | Five volumes, 30 newly supported volume items; expected unavailable temperature sensors only |
 
-Both hosts had all 13 discovery rules supported when checked on 7 December 2026. Full sensor-by-sensor accuracy on TS-253D remains to be verified. QuTS hero, ARM devices and other firmware versions are not yet validated.
+The x86-64 results were verified on 7 December 2026 with RC1. Full sensor-by-sensor accuracy on TS-253D remains to be verified. The independent [RC2 ARM retest](https://github.com/zabbix/community-templates/pull/913#issuecomment-7625348788) on 11 December 2026 confirmed all 13 discovery rules, with no unexpected new unsupported items. QuTS hero and other devices or firmware versions remain unvalidated.
 
 Development started with a live SNMP bulk walk of 16,248 unique accessible OIDs on TS-h886, supplemental scalar GETs and comparison with QNAP's MIB and device readings. The template uses standard numeric OIDs and vendor enterprise branches 24681 and 55062.
 
@@ -31,6 +33,8 @@ Development started with a live SNMP bulk walk of 16,248 unique accessible OIDs 
 3. Link **QNAP QTS by SNMP** to the NAS host. Existing templates can remain linked during evaluation; do not unlink and clear historical items.
 4. Allow polling and discovery to complete. Check **Monitoring → Latest data** and the host dashboard. Verify capacity units and vendor sensor values against the NAS UI.
 5. Review the macros below. All 17 trigger definitions are intentionally disabled by default; enable the appropriate alerts only after verifying the measurements and thresholds.
+
+For an existing installation, back up the template, enable Create missing and Update existing, and keep Delete missing disabled. Review the import preview and retain the existing host links. Previously collected history is preserved; newly rejected sensor values do not erase old history.
 
 No template macro is mandatory for authentication: SNMP credentials are configured through the host interface. The volume unit multiplier and discovery filters may need adjustment for different firmware or models.
 
@@ -78,6 +82,8 @@ Additional screenshots and feedback are available in the [development repository
 | `{$QNAP.VOL.FREE.WARN}` | `15` | Volume free percentage warning |
 | `{$QNAP.VOL.FREE.CRIT}` | `5` | Volume free percentage critical |
 | `{$QNAP.VOL.UNIT}` | `1024` | QTS volume values in KiB on validated firmware; set 1 only if verified bytes |
+| `{$QNAP.VOL.TIMEOUT}` | `15s` | Complete logical-volume SNMP walk timeout; adjust per host if needed |
+| `{$QNAP.VOL.INTERVAL}` | `15m` | Logical-volume master polling interval; increase for slow devices if needed |
 | `{$QNAP.IF.MATCHES}` | `^(eth[0-9]+\|bond[0-9]+\|qvs[0-9]+)$` | Interface name discovery filter; customize to model |
 | `{$QNAP.SMART.MATCHES}` | See exported regex in template | Selected known SMART attributes; raw values are vendor-specific and not converted without evidence. |
 
@@ -273,13 +279,26 @@ On 7 December 2026, the exact YAML export was imported successfully through the 
 
 The original standalone installer successfully created a 43-widget dashboard on TS-253D. The revised self-contained interactive installer passed 12 offline tests; its clean-environment live interactive test remains pending.
 
-YAML SHA-256: `f72d1c1de6f3403fd0c874e331b79a725ffac0db50a2ac68ed17e961eada9365`
+### RC2 compatibility validation (10–11 December 2026)
+
+- Native strict schema validation, fresh Zabbix 8.0.0 / PostgreSQL 17 import, and in-place upgrade in an isolated Docker lab passed. All original item, discovery, prototype, graph and trigger IDs were preserved. The dashboard remains seven pages and 43 widgets; all 17 trigger definitions remain disabled by default.
+- Ten native temperature preprocessing fixtures passed: four valid measurements stored and six invalid readings rejected without storing invalid history.
+- Read-only sequential live SNMP checks of the six volume columns succeeded on TS-h886 (1.830 s cumulative, two volumes) and TS-253D (3.276 s cumulative, one volume). These are diagnostic column timings, not native combined-walk durations. RC2 was not deployed to these production hosts during these checks.
+- Independent TS-231P2 retest (development commit `5dca385`): in-place update with createMissing/updateExisting enabled and deleteMissing disabled preserved regular/discovered item and LLD IDs. The default 15s/15m volume settings passed one manual poll and eight consecutive scheduled cycles; all five volumes were Ready and 30 new volume items supported. Capacity matched QTS within 0.01 GiB using the default KiB multiplier. The main enclosure stayed valid; absent CPU and BOOT/USB sensors became unsupported as intended. No other new unsupported items or degradation in parallel SNMP monitoring was observed in the approximately two-hour test.
+
+See the [original report](https://github.com/zabbix/community-templates/pull/913#issuecomment-7522456981) and [independent RC2 retest](https://github.com/zabbix/community-templates/pull/913#issuecomment-7625348788). Thanks to lesiulodz for the detailed testing and to Abrosimovs for merging the original contribution.
+
+RC2 YAML SHA-256: `c6afb58f59f4ff4958b55103026d5476c33ddc15e2b68cccfdb416787652aad2`
 
 ## Known limitations
 
 - The tested QTS firmware reports logical volume capacity in KiB despite the MIB describing bytes. Verify the NAS values before changing the multiplier. Physical pool free space and logical volume free space are separate metrics.
 - Detailed SMART counters and normalized values depend on the drive vendor. Negative sentinel values indicate unavailable/error readings; they are not proof of a drive failure. Discovery index stability after hardware changes needs further validation.
 - Optional tables and interfaces may differ by model; adjust discovery filters as appropriate.
+- Optional CPU and enclosure temperature samples outside 1–150 °C, including sentinel values and nonnumeric samples, become unsupported with an explanatory error. This is expected for absent sensors. Old last values remain in history; dashboards can show stale samples. Discovered enclosure changes may propagate on the next 1h LLD heartbeat.
+- Avoid manually executing all 13 walk masters simultaneously on lower-powered NAS devices. Use scheduled polling or one master at a time. If volume polling still times out, report model and timings; split-master and HOST-RESOURCES-MIB alternatives require further validation.
+- Some firmware exposes 32-bit-wrapping counters through IF-MIB high-capacity OIDs. Change per second discards decreases, but undetected wraps can undercount traffic. Prefer verified 64-bit interfaces and avoid summing overlapping physical and virtual interfaces. No speculative counter correction has been added.
+- The longer volume walk interval means calculated free percentages may use the previous sample. Review data freshness and trigger behavior before arming alerts.
 - The template requires Zabbix 8.0 and does not import into Zabbix 6.4, 7.0 or 7.4.
 - Older monitoring history is not backfilled into the new item keys.
 
