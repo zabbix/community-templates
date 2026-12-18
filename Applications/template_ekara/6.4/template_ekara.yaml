@@ -72,12 +72,34 @@ zabbix_export:
                 return response;
             }
 
+            function toLldArray(response) {
+                if (Array.isArray(response)) {
+                    return response;
+                }
+                if (response && Array.isArray(response.data)) {
+                    return response.data;
+                }
+                if (response && response.data && typeof response.data === 'object' && !Array.isArray(response.data)) {
+                    return [response.data];
+                }
+                if (response && Array.isArray(response.scenarios)) {
+                    return response.scenarios;
+                }
+                if (response && Array.isArray(response.results)) {
+                    return response.results;
+                }
+                if (response && (response.id || response.scenarioId)) {
+                    return [response];
+                }
+                throw 'Cannot find a scenarios array in the API response';
+            }
+
             function myScriptGetScenariosStatuses(ekara) {
               var method = 'post';
               var data = {};
               var response = ekaraFetch(method, ekara.url + 'adm-api/scenarios', data, ekara.api_key);
                 Zabbix.log(4, '[EKARA API] Response scenarios ');
-                return JSON.stringify(response);
+                return JSON.stringify({ data: toLldArray(response) });
             }
             try {
                 var params = JSON.parse(value);
@@ -94,7 +116,7 @@ zabbix_export:
                 });
             } catch (error) {
                 Zabbix.log(4, '[EKARA API] Error: ' + error);
-                return JSON.stringify({error: error});
+                return JSON.stringify({ data: [], error: String(error) });
             }
           description: 'Get all information of the scenarios'
           parameters:
@@ -190,12 +212,34 @@ zabbix_export:
                 return response;
             }
 
+            function toLldArray(response) {
+                if (Array.isArray(response)) {
+                    return response;
+                }
+                if (response && Array.isArray(response.data)) {
+                    return response.data;
+                }
+                if (response && response.data && typeof response.data === 'object' && !Array.isArray(response.data)) {
+                    return [response.data];
+                }
+                if (response && Array.isArray(response.scenarios)) {
+                    return response.scenarios;
+                }
+                if (response && Array.isArray(response.results)) {
+                    return response.results;
+                }
+                if (response && (response.id || response.scenarioId)) {
+                    return [response];
+                }
+                throw 'Cannot find a status array in the API response';
+            }
+
             function myScriptGetScenariosStatuses(ekara) {
               var method = 'post';
-              var data = {"statusFilter": []};
+              var data = {"statusFilter": [], "scenarioIds": []};
               var response = ekaraFetch(method, ekara.url + 'results-api/scenarios/status', data, ekara.api_key);
                 Zabbix.log(4, '[EKARA API] Response scenarios status');
-                return JSON.stringify(response);
+                return JSON.stringify({ data: toLldArray(response) });
             }
 
             try {
@@ -214,7 +258,7 @@ zabbix_export:
                 });
             } catch (error) {
                 Zabbix.log(4, '[EKARA API] Error: ' + error);
-                return JSON.stringify({error: error});
+                return JSON.stringify({ data: [], error: String(error) });
             }
           description: 'Get the statuses of the scenarios'
           parameters:
@@ -281,13 +325,15 @@ zabbix_export:
               type: DEPENDENT
               key: 'get.scenarios.availability.rate[{#SCENARIO.ID}]'
               delay: '0'
-              units: '%'
+              trends: '0'
+              value_type: CHAR
               description: 'Get the availability of the scenario'
               preprocessing:
                 -
                   type: JSONPATH
                   parameters:
                     - '$.ratePercent'
+                  error_handler: DISCARD_VALUE
               master_item:
                 key: 'get.scenarios.availability[{#SCENARIO.ID}]'
               tags:
@@ -309,13 +355,15 @@ zabbix_export:
               type: DEPENDENT
               key: 'get.scenarios.metric[{#SCENARIO.ID}]'
               delay: '0'
-              units: ms
+              trends: '0'
+              value_type: CHAR
               description: 'Get the metric of the scenario if available'
               preprocessing:
                 -
                   type: JSONPATH
                   parameters:
-                    - '$.data[*].results[?(@.metric=="{#SCENARIO.METRIC}")].value.first()'
+                    - '$.metrics[''{#SCENARIO.METRIC}'']'
+                  error_handler: DISCARD_VALUE
               master_item:
                 key: 'get.scenarios.results[{#SCENARIO.ID}]'
               tags:
@@ -429,7 +477,50 @@ zabbix_export:
                         ekara.api_key
                     );
                     Zabbix.log(4, '[EKARA API] Response results live');
-                    return JSON.stringify(response);
+                    var best = {};
+                    var rows = [];
+                    if (response && Array.isArray(response.data)) {
+                        for (var i = 0; i < response.data.length; i++) {
+                            var res = response.data[i] && response.data[i].results;
+                            if (Array.isArray(res)) {
+                                for (var j = 0; j < res.length; j++) {
+                                    rows.push(res[j]);
+                                }
+                            }
+                        }
+                    }
+                    if (response && Array.isArray(response.results)) {
+                        for (var k = 0; k < response.results.length; k++) {
+                            rows.push(response.results[k]);
+                        }
+                    }
+                    for (var r = 0; r < rows.length; r++) {
+                        var row = rows[r];
+                        if (!row || row.metric === null || typeof row.metric === 'undefined') {
+                            continue;
+                        }
+                        var t = Date.parse(row.planningTime);
+                        if (isNaN(t)) {
+                            t = 0;
+                        }
+                        var isNull = (row.value === null || typeof row.value === 'undefined' || row.value === '');
+                        var n = parseFloat(row.value);
+                        if (!isNull && isNaN(n)) {
+                            continue;
+                        }
+                        var st = parseInt(row.status, 10);
+                        var prev = best[row.metric];
+                        if (!prev || t > prev.t || (t === prev.t && !isNull && (prev.n === null || (st === 1 && prev.status !== 1)))) {
+                            best[row.metric] = { n: isNull ? null : n, t: t, status: st };
+                        }
+                    }
+                    var metrics = {};
+                    for (var m in best) {
+                        if (best.hasOwnProperty(m)) {
+                            metrics[m] = (best[m].n === null) ? 'NA' : (best[m].n + ' ms');
+                        }
+                    }
+                    return JSON.stringify({ metrics: metrics });
                 }
 
                 try {
@@ -450,7 +541,7 @@ zabbix_export:
                     });
                 } catch (error) {
                     Zabbix.log(4, '[EKARA API] Error: ' + error);
-                    return JSON.stringify({error: error});
+                    return JSON.stringify({ metrics: {}, error: String(error) });
                 }
               description: 'Get the results for each scenarios'
               parameters:
@@ -525,20 +616,21 @@ zabbix_export:
                   }
 
                   function myScriptGetScenariosAvailability(ekara) {
-                      function formatDate(date) {
+                      function formatDateUtc(date) {
                           var pad = function(num) {
-                              return num < 10 ? '0' + num : num;
+                              num = parseInt(num, 10);
+                              return (num < 10 ? '0' : '') + num;
                           };
 
-                          return date.getFullYear() + '-' +
-                              pad(date.getMonth() + 1) + '-' +
-                              pad(date.getDate()) + ' ' +
-                              pad(date.getHours()) + ':' +
-                              pad(date.getMinutes()) + ':' +
-                              pad(date.getSeconds());
+                          return date.getUTCFullYear() + '-' +
+                              pad(date.getUTCMonth() + 1) + '-' +
+                              pad(date.getUTCDate()) + ' ' +
+                              pad(date.getUTCHours()) + ':' +
+                              pad(date.getUTCMinutes()) + ':' +
+                              pad(date.getUTCSeconds());
                       }
                       var nowDate = new Date();
-                      var now = formatDate(nowDate);
+                      var now = formatDateUtc(nowDate);
 
                       var interval;
                       if (ekara.interval.slice(-1) == 'm') {
@@ -549,8 +641,12 @@ zabbix_export:
                           interval = parseInt(ekara.interval) * 1000;
                       }
 
-                      var prevDate = new Date(nowDate - interval);
-                      var prev = formatDate(prevDate);
+                      var prevDate = new Date(nowDate.getTime() - interval);
+                      var prev = formatDateUtc(prevDate);
+
+                      if (prev.indexOf('NaN') !== -1 || now.indexOf('NaN') !== -1) {
+                          throw 'Invalid availability interval: ' + ekara.interval;
+                      }
 
                       var data = {
                           dates: {
@@ -566,7 +662,15 @@ zabbix_export:
                           ekara.api_key
                       );
                       Zabbix.log(4, '[EKARA API] availability ');
-                      return JSON.stringify(response);
+                      var rate = response && response.ratePercent;
+                      if ((rate === null || typeof rate === 'undefined') && response && response.data) {
+                          rate = response.data.ratePercent;
+                      }
+                      var n = parseFloat(rate);
+                      if (rate === null || typeof rate === 'undefined' || rate === '' || isNaN(n)) {
+                          return JSON.stringify({ ratePercent: 'NA' });
+                      }
+                      return JSON.stringify({ ratePercent: n + ' %' });
                   }
 
                   try {
@@ -587,7 +691,7 @@ zabbix_export:
                       });
                   } catch (error) {
                       Zabbix.log(4, '[EKARA API] Error: ' + error);
-                      return JSON.stringify({ error: error });
+                      return JSON.stringify({ error: String(error) });
                   }
                 description: 'Get the results for each scenarios'
                 parameters:
@@ -613,27 +717,6 @@ zabbix_export:
                   -
                     tag: scenario
                     value: '{#SCENARIO.NAME}'
-          graph_prototypes:
-            -
-              uuid: 9c37a2827974415ba5bbb1f8bd3e2c4a
-              name: '{#SCENARIO.NAME}: graph availability'
-              graph_items:
-                -
-                  color: 199C0D
-                  calc_fnc: ALL
-                  item:
-                    host: 'Ekara Template'
-                    key: 'get.scenarios.availability.rate[{#SCENARIO.ID}]'
-            -
-              uuid: 756a40591f77477d92d21420762625c2
-              name: '{#SCENARIO.NAME}: graph {#SCENARIO.METRIC}'
-              graph_items:
-                -
-                  color: 199C0D
-                  calc_fnc: ALL
-                  item:
-                    host: 'Ekara Template'
-                    key: 'get.scenarios.metric[{#SCENARIO.ID}]'
           master_item:
             key: get.apps.active.scenarios
           lld_macro_paths:
@@ -654,7 +737,7 @@ zabbix_export:
               path: '$.[''active'']'
             -
               lld_macro: '{#SCENARIO.TYPE}'
-              path: '$.[''plugins''][1].[''Name'']'
+              path: '$.[''plugins''][?(@.Name != ''Base'')].[''Name''].first()'
         -
           uuid: d645a1ce797d4e56a6cd139db5603565
           name: 'Set Ekara status items'
@@ -675,7 +758,8 @@ zabbix_export:
                 -
                   type: JSONPATH
                   parameters:
-                    - '$[?(@.scenarioId==""{#SCENARIO.ID}"")].currentStatus.first()'
+                    - '$.data[?(@.scenarioId==''{#SCENARIO.ID}'')].currentStatus.first()'
+                  error_handler: DISCARD_VALUE
               master_item:
                 key: get.scenarios.statuses
               tags:
