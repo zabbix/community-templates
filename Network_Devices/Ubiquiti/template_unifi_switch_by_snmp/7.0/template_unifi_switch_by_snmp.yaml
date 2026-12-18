@@ -1,0 +1,355 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 7df96b18c230490a9a0a9e2307226338
+      name: Templates/Network devices
+  templates:
+    - uuid: a6f4424277244d1981c923cad2af8783
+      template: 'Ubiquiti Unifi USW SNMPv3'
+      name: 'Ubiquiti Unifi USW SNMPv3'
+      description: |
+        Monitors UniFi switches using standard SNMP system objects and IF-MIB.
+
+        System name and description are mapped to Zabbix inventory.
+        Host inventory must be automatic for these fields to update.
+        Ethernet interfaces (ifType 6) are discovered automatically by port name.
+        The template collects interface traffic, errors, discards, administrative and
+        operational status, and speed.
+        SNMPv3 credentials are configured on the Zabbix host interface.
+      vendor:
+        name: Ubiquiti
+        version: '7.0'
+      groups:
+        - name: Templates/Network devices
+      macros:
+        - macro: '{$SNMP_PORT}'
+          value: '161'
+          description: SNMP port configured on the host SNMP interface.
+        - macro: '{$SNMP_USERNAME}'
+          value: ''
+          description: SNMPv3 security name used by the host SNMP interface.
+        - macro: '{$SNMP_AUTHPASS}'
+          type: SECRET_TEXT
+          value: ''
+          description: SNMPv3 authentication passphrase used by the host SNMP interface.
+        - macro: '{$SNMP_PRIVPASS}'
+          type: SECRET_TEXT
+          value: ''
+          description: SNMPv3 privacy passphrase used by the host SNMP interface.
+        - macro: '{$IFCONTROL}'
+          value: '1'
+          description: Set to 0 for an interface to disable its link-down trigger.
+      items:
+        - uuid: e6c4701dc1134c2b9ec4929650d46864
+          name: 'System description'
+          type: SNMP_AGENT
+          snmp_oid: 1.3.6.1.2.1.1.1.0
+          key: system.descr
+          delay: 1h
+          history: 30d
+          value_type: TEXT
+          trends: '0'
+          inventory_link: HARDWARE_FULL
+          tags:
+            - tag: Application
+              value: System
+        - uuid: 1ca1b4e14e1e44e7b5ee97bd9158ba56
+          name: 'System name'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.2.1.1.5.0]'
+          key: system.name
+          delay: '15m;50s/1-7,00:00-24:00'
+          history: 30d
+          value_type: CHAR
+          trends: '0'
+          inventory_link: NAME
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 12h
+          tags:
+            - tag: Application
+              value: System
+        - uuid: 2e26655f29be4e19a54ae519ba563d22
+          name: 'System uptime'
+          type: SNMP_AGENT
+          snmp_oid: 1.3.6.1.2.1.1.3.0
+          key: system.uptime
+          delay: 5m
+          history: 30d
+          trends: '0'
+          units: s
+          description: Uptime of the SNMP management subsystem, returned in hundredths of a second by SNMP.
+          preprocessing:
+            - type: MULTIPLIER
+              parameters:
+                - '0.01'
+          tags:
+            - tag: Application
+              value: System
+        - uuid: f9eb49431e6443628d46f96655502c74
+          name: 'Number of network interfaces'
+          type: SNMP_AGENT
+          snmp_oid: 1.3.6.1.2.1.2.1.0
+          key: net.if.count
+          delay: 1h
+          history: 7d
+          trends: '365d'
+          tags:
+            - tag: component
+              value: network
+      discovery_rules:
+        - uuid: 4c6a93d86a89474aa74d45a711c071e6
+          name: 'Network interfaces discovery'
+          type: SNMP_AGENT
+          snmp_oid: 'discovery[{#IFNAME},1.3.6.1.2.1.31.1.1.1.1,{#IFALIAS},1.3.6.1.2.1.31.1.1.1.18,{#IFTYPE},1.3.6.1.2.1.2.2.1.3]'
+          key: net.if.discovery
+          delay: 1h
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#IFTYPE}'
+                value: '^6$'
+          description: Discovers Ethernet interfaces with ifName and ifAlias labels from IF-MIB.
+          item_prototypes:
+            - uuid: 49b7e383eaa44658ace8667373a31ceb
+              name: 'Interface {#IFALIAS} ({#IFNAME}): Admin status'
+              type: SNMP_AGENT
+              snmp_oid: '1.3.6.1.2.1.2.2.1.7.{#SNMPINDEX}'
+              key: 'net.if.admin[ifAdminStatus.{#SNMPINDEX}]'
+              delay: 1m
+              history: 7d
+              trends: '0'
+              description: 'Administrative state: 1=up, 2=down, 3=testing.'
+              valuemap:
+                name: 'IF-MIB::ifAdminStatus'
+              tags:
+                - tag: component
+                  value: network
+                - tag: interface
+                  value: '{#IFNAME}'
+                - tag: description
+                  value: '{#IFALIAS}'
+            - uuid: d558f954de764f78ba6c68a0a1a7be89
+              name: 'Interface {#IFALIAS} ({#IFNAME}): Inbound traffic'
+              type: SNMP_AGENT
+              snmp_oid: '1.3.6.1.2.1.31.1.1.1.6.{#SNMPINDEX}'
+              key: 'net.if.in[ifHCInOctets.{#SNMPINDEX}]'
+              delay: 1m
+              history: 7d
+              trends: '365d'
+              value_type: FLOAT
+              units: bps
+              description: 'Inbound traffic rate calculated from the 64-bit IF-MIB octet counter.'
+              preprocessing:
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '8'
+              tags:
+                - tag: component
+                  value: network
+                - tag: interface
+                  value: '{#IFNAME}'
+                - tag: description
+                  value: '{#IFALIAS}'
+            - uuid: 5f7cba8b5a2b485d9f206bb809a6a605
+              name: 'Interface {#IFALIAS} ({#IFNAME}): Inbound errors'
+              type: SNMP_AGENT
+              snmp_oid: '1.3.6.1.2.1.2.2.1.14.{#SNMPINDEX}'
+              key: 'net.if.in.errors[ifInErrors.{#SNMPINDEX}]'
+              delay: 3m
+              history: 7d
+              trends: '365d'
+              value_type: FLOAT
+              units: pps
+              description: Inbound packet errors per second.
+              preprocessing:
+                - type: CHANGE_PER_SECOND
+              tags:
+                - tag: component
+                  value: network
+                - tag: interface
+                  value: '{#IFNAME}'
+                - tag: description
+                  value: '{#IFALIAS}'
+            - uuid: fcecd6a699f348949bb706c5b7df86d1
+              name: 'Interface {#IFALIAS} ({#IFNAME}): Inbound discards'
+              type: SNMP_AGENT
+              snmp_oid: '1.3.6.1.2.1.2.2.1.13.{#SNMPINDEX}'
+              key: 'net.if.in.discards[ifInDiscards.{#SNMPINDEX}]'
+              delay: 3m
+              history: 7d
+              trends: '365d'
+              value_type: FLOAT
+              units: pps
+              description: Inbound packets discarded per second.
+              preprocessing:
+                - type: CHANGE_PER_SECOND
+              tags:
+                - tag: component
+                  value: network
+                - tag: interface
+                  value: '{#IFNAME}'
+                - tag: description
+                  value: '{#IFALIAS}'
+            - uuid: 12f7739c66c04445b39fa7c9e74c8ad5
+              name: 'Interface {#IFALIAS} ({#IFNAME}): Outbound traffic'
+              type: SNMP_AGENT
+              snmp_oid: '1.3.6.1.2.1.31.1.1.1.10.{#SNMPINDEX}'
+              key: 'net.if.out[ifHCOutOctets.{#SNMPINDEX}]'
+              delay: 1m
+              history: 7d
+              trends: '365d'
+              value_type: FLOAT
+              units: bps
+              description: 'Outbound traffic rate calculated from the 64-bit IF-MIB octet counter.'
+              preprocessing:
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '8'
+              tags:
+                - tag: component
+                  value: network
+                - tag: interface
+                  value: '{#IFNAME}'
+                - tag: description
+                  value: '{#IFALIAS}'
+            - uuid: 3eff9439cf854ed2b6391ab08af73279
+              name: 'Interface {#IFALIAS} ({#IFNAME}): Outbound errors'
+              type: SNMP_AGENT
+              snmp_oid: '1.3.6.1.2.1.2.2.1.20.{#SNMPINDEX}'
+              key: 'net.if.out.errors[ifOutErrors.{#SNMPINDEX}]'
+              delay: 3m
+              history: 7d
+              trends: '365d'
+              value_type: FLOAT
+              units: pps
+              description: Outbound packet errors per second.
+              preprocessing:
+                - type: CHANGE_PER_SECOND
+              tags:
+                - tag: component
+                  value: network
+                - tag: interface
+                  value: '{#IFNAME}'
+                - tag: description
+                  value: '{#IFALIAS}'
+            - uuid: b094452950a34bff95d1651147f20d78
+              name: 'Interface {#IFALIAS} ({#IFNAME}): Outbound discards'
+              type: SNMP_AGENT
+              snmp_oid: '1.3.6.1.2.1.2.2.1.19.{#SNMPINDEX}'
+              key: 'net.if.out.discards[ifOutDiscards.{#SNMPINDEX}]'
+              delay: 3m
+              history: 7d
+              trends: '365d'
+              value_type: FLOAT
+              units: pps
+              description: Outbound packets discarded per second.
+              preprocessing:
+                - type: CHANGE_PER_SECOND
+              tags:
+                - tag: component
+                  value: network
+                - tag: interface
+                  value: '{#IFNAME}'
+                - tag: description
+                  value: '{#IFALIAS}'
+            - uuid: 8de378a488c24a20a695cf9d5a0368cb
+              name: 'Interface {#IFALIAS} ({#IFNAME}): Link speed'
+              type: SNMP_AGENT
+              snmp_oid: '1.3.6.1.2.1.31.1.1.1.15.{#SNMPINDEX}'
+              key: 'net.if.speed[ifHighSpeed.{#SNMPINDEX}]'
+              delay: 5m
+              history: 7d
+              trends: '0'
+              value_type: FLOAT
+              units: bps
+              description: 'Interface speed reported by IF-MIB ifHighSpeed.'
+              preprocessing:
+                - type: MULTIPLIER
+                  parameters:
+                    - '1000000'
+              tags:
+                - tag: component
+                  value: network
+                - tag: interface
+                  value: '{#IFNAME}'
+                - tag: description
+                  value: '{#IFALIAS}'
+            - uuid: 1a5ee71be87e4550ac80c45cc177ce81
+              name: 'Interface {#IFALIAS} ({#IFNAME}): Operational status'
+              type: SNMP_AGENT
+              snmp_oid: '1.3.6.1.2.1.2.2.1.8.{#SNMPINDEX}'
+              key: 'net.if.status[ifOperStatus.{#SNMPINDEX}]'
+              delay: 1m
+              history: 7d
+              trends: '0'
+              description: 'Operational state: 1=up, 2=down, 3=testing, 4=unknown, 5=dormant, 6=not present, 7=lower layer down.'
+              valuemap:
+                name: 'IF-MIB::ifOperStatus'
+              tags:
+                - tag: component
+                  value: network
+                - tag: interface
+                  value: '{#IFNAME}'
+                - tag: description
+                  value: '{#IFALIAS}'
+              trigger_prototypes:
+                - uuid: 455d836b7dc8455f9e90263015c38a76
+                  expression: '{$IFCONTROL:"{#IFNAME}"}=1 and last(/Ubiquiti Unifi USW SNMPv3/net.if.status[ifOperStatus.{#SNMPINDEX}])=2 and last(/Ubiquiti Unifi USW SNMPv3/net.if.admin[ifAdminStatus.{#SNMPINDEX}])=1 and last(/Ubiquiti Unifi USW SNMPv3/net.if.status[ifOperStatus.{#SNMPINDEX}],#2)=1'
+                  recovery_mode: RECOVERY_EXPRESSION
+                  recovery_expression: 'last(/Ubiquiti Unifi USW SNMPv3/net.if.status[ifOperStatus.{#SNMPINDEX}])<>2 or last(/Ubiquiti Unifi USW SNMPv3/net.if.admin[ifAdminStatus.{#SNMPINDEX}])<>1'
+                  name: 'Interface {#IFALIAS} ({#IFNAME}): Link down'
+                  opdata: 'Status: {ITEM.LASTVALUE1}'
+                  priority: AVERAGE
+                  description: 'The interface was operational and has gone down while administratively enabled.'
+                  tags:
+                    - tag: scope
+                      value: availability
+          graph_prototypes:
+            - uuid: 535eb0e2456c45f1ba48d4b8f5a1b873
+              name: 'Interface {#IFALIAS} ({#IFNAME}): Traffic'
+              graph_items:
+                - color: 1A7C11
+                  item:
+                    host: 'Ubiquiti Unifi USW SNMPv3'
+                    key: 'net.if.in[ifHCInOctets.{#SNMPINDEX}]'
+                - sortorder: '1'
+                  color: F63100
+                  item:
+                    host: 'Ubiquiti Unifi USW SNMPv3'
+                    key: 'net.if.out[ifHCOutOctets.{#SNMPINDEX}]'
+      valuemaps:
+        - uuid: 4c97b207c84b4309b64db95131adf839
+          name: 'IF-MIB::ifAdminStatus'
+          mappings:
+            - value: '1'
+              newvalue: up
+            - value: '2'
+              newvalue: down
+            - value: '3'
+              newvalue: testing
+        - uuid: d3ae805881334cebb47b6f4a15171c7a
+          name: 'IF-MIB::ifOperStatus'
+          mappings:
+            - value: '1'
+              newvalue: up
+            - value: '2'
+              newvalue: down
+            - value: '3'
+              newvalue: testing
+            - value: '4'
+              newvalue: unknown
+            - value: '5'
+              newvalue: dormant
+            - value: '6'
+              newvalue: notPresent
+            - value: '7'
+              newvalue: lowerLayerDown
+      tags:
+        - tag: class
+          value: network
+        - tag: target
+          value: ubiquiti
