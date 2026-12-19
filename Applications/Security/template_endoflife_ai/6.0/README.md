@@ -40,7 +40,7 @@ score a product's riskiest tracked cycle.
 
 | Tier | Requests/day | Batch size | How |
 |---|---|---|---|
-| Free key | 150 (no expiry) | 5 | `POST /v1/keys/free` with your email — instant, no card |
+| Free key | 50 (no expiry) | 5 | `POST /v1/keys/free` with your email — instant, no card |
 | Starter / Pro | 10,000 / 100,000 (fair use) | 25 / 50 | <https://endoflife.ai/api#get-key> |
 
 The hourly poll uses 24 requests/day per linked host. Set `{$EOL.API.KEY}`
