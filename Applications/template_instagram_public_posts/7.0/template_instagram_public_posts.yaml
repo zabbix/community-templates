@@ -1,0 +1,148 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: a571c0d144b14fd4a87a9d9b2aa9fcd6
+      name: Templates/Applications
+  templates:
+    - uuid: 9eb1aeb132694a41b5b133cd8fae48c3
+      template: 'Instagram public posts by HTTP'
+      name: 'Instagram public posts by HTTP'
+      description: |
+        Track the bounded sample of visible posts of one public profile via Tensorust.
+        Set the public username on the host before enabling monitoring.
+        Hidden counts are skipped. A post leaving the sample is not proof of deletion.
+        Author: Mattbusel
+      groups:
+        - name: Templates/Applications
+      items:
+        - uuid: c9e9087095474d779c87e44c1f9bf36b
+          name: 'Instagram: Fetch public post sample'
+          type: HTTP_AGENT
+          key: instagram.public.sample
+          delay: 30m
+          history: '0'
+          trends: '0'
+          value_type: TEXT
+          description: 'The only network request. No authentication. The username and a fixed Zabbix source label are sent to Tensorust.'
+          timeout: 30s
+          url: 'https://tools.tensorust.com/research-feeds/instagram-posts'
+          query_fields:
+            - name: target
+              value: '{$INSTAGRAM.USERNAME}'
+            - name: format
+              value: json
+            - name: channel
+              value: zabbix
+          follow_redirects: 'NO'
+          verify_peer: 'YES'
+          verify_host: 'YES'
+        - uuid: 1d34781ec30b4dcf9badea1e506c5fb9
+          name: 'Instagram: Visible posts in sample'
+          type: DEPENDENT
+          key: instagram.public.count
+          delay: '0'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sample_status.item_count
+          master_item:
+            key: instagram.public.sample
+        - uuid: df6e4de2dc0346019003ab102380bc93
+          name: 'Instagram: Sample truncated'
+          type: DEPENDENT
+          key: instagram.public.truncated
+          delay: '0'
+          description: '1 if the source reports more posts than were included in this sample.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var status = JSON.parse(value).sample_status;
+                  if (typeof status.cap_reached !== 'boolean') throw 'Missing sample limit status';
+                  return status.cap_reached ? 1 : 0;
+          master_item:
+            key: instagram.public.sample
+        - uuid: b9e64dcc6a434c3cb12648c9a96a3022
+          name: 'Instagram: Source observation time'
+          type: DEPENDENT
+          key: instagram.public.observed
+          delay: '0'
+          trends: '0'
+          units: unixtime
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var observed = Date.parse(JSON.parse(value).sample_status.observed_at);
+                  if (isNaN(observed)) throw 'Invalid source observation time';
+                  return Math.floor(observed / 1000);
+          master_item:
+            key: instagram.public.sample
+          triggers:
+            - uuid: 21eef43303a8415f98337f67a456c147
+              expression: 'nodata(/Instagram public posts by HTTP/instagram.public.observed,90m)=1 or fuzzytime(/Instagram public posts by HTTP/instagram.public.observed,90m)=0'
+              name: 'Instagram: No recent public observation in 90 minutes'
+              priority: WARNING
+              description: 'Check the configured public username, connectivity and source availability. A cached response keeps its original observation time.'
+      discovery_rules:
+        - uuid: 0d9b5f602d334367bfcf9b51515c8506
+          name: 'Instagram: Discover visible posts'
+          type: DEPENDENT
+          key: instagram.public.discovery
+          delay: '0'
+          filter:
+            conditions:
+              - macro: '{#POSTID}'
+                value: '^instagram:[A-Za-z0-9_-]{5,32}$'
+                formulaid: A
+          lifetime: 7d
+          item_prototypes:
+            - uuid: 1f6de009ce54438baf0c26cc8ca48218
+              name: 'Instagram: Likes for {#POSTID}'
+              type: DEPENDENT
+              key: 'instagram.public.likes["{#POSTID}"]'
+              delay: '0'
+              description: 'The visible count from {#POSTURL}. Hidden or unavailable counts produce no measurement.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.items[?(@.id == "{#POSTID}")].likes.first()'
+                  error_handler: DISCARD_VALUE
+                - type: MATCHES_REGEX
+                  parameters:
+                    - '^[0-9]+$'
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: instagram.public.sample
+            - uuid: 3ce44712ef61430fb3e833c7b6730436
+              name: 'Instagram: Comments for {#POSTID}'
+              type: DEPENDENT
+              key: 'instagram.public.comments["{#POSTID}"]'
+              delay: '0'
+              description: 'The visible count from {#POSTURL}. Hidden or unavailable counts produce no measurement.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.items[?(@.id == "{#POSTID}")].comments.first()'
+                  error_handler: DISCARD_VALUE
+                - type: MATCHES_REGEX
+                  parameters:
+                    - '^[0-9]+$'
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: instagram.public.sample
+          master_item:
+            key: instagram.public.sample
+          lld_macro_paths:
+            - lld_macro: '{#POSTID}'
+              path: $.id
+            - lld_macro: '{#POSTURL}'
+              path: $.url
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.items
+      macros:
+        - macro: '{$INSTAGRAM.USERNAME}'
+          value: ''
+          description: 'Required public Instagram username without @. Use one monitored host per profile.'
