@@ -10,7 +10,7 @@ zabbix_export:
     description: IOS XE. Confirm CPU scope before enabling CPU alarms. OS busy time is not worker load. QFP alerts use the one-minute interval.
     vendor:
       name: Zabbix
-      version: 7.0-2
+      version: 7.0-7
     groups:
     - name: Templates/Network devices
     items:
@@ -260,6 +260,28 @@ zabbix_export:
         name: 'C8000V: RATES walk missing or incomplete for 5m'
         expression: '{$C8000V.RATES.EXPECT}=1 and nodata(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.uptime,3m)=0 and nodata(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.rates.complete,5m)=1'
         priority: WARNING
+    - uuid: 0f15590fcc3e4417a8e7c764df8a482e
+      name: System RAM column walk
+      key: c8000v.ram.walk
+      type: SNMP_AGENT
+      snmp_oid: walk[1.3.6.1.4.1.9.9.109.1.1.1.1.17,1.3.6.1.4.1.9.9.109.1.1.1.1.19]
+      delay: '{$C8000V.POLL.INTERVAL}'
+      value_type: TEXT
+      history: '0'
+      trends: '0'
+      tags:
+      - tag: component
+        value: memory
+      preprocessing:
+      - type: SNMP_WALK_TO_JSON
+        parameters:
+        - used
+        - 1.3.6.1.4.1.9.9.109.1.1.1.1.17
+        - '0'
+        - free
+        - 1.3.6.1.4.1.9.9.109.1.1.1.1.19
+        - '0'
+        error_handler: DISCARD_VALUE
     discovery_rules:
     - uuid: 23f76839e7bb4162b79adfb0da1c992c
       name: CPU discovery
@@ -422,6 +444,25 @@ zabbix_export:
         tags:
         - tag: component
           value: cpu
+      - uuid: 8fe13e0b4dc94c4abf5de93c0a556ba8
+        name: 'RAM entity {#SNMPINDEX}: System memory utilization'
+        key: c8000v.ram.util[{#SNMPINDEX}]
+        type: DEPENDENT
+        delay: '0'
+        value_type: FLOAT
+        units: '%'
+        history: 14d
+        master_item:
+          key: c8000v.ram.walk
+        tags:
+        - tag: component
+          value: memory
+        description: IOS XE system RAM used / (used + free) from the same SNMP walk.
+        preprocessing:
+        - type: JAVASCRIPT
+          parameters:
+          - "var rows = JSON.parse(value), result = null;\nfor (var i = 0; i < rows.length; i++) {\n    var r = rows[i];\n    if (String(r['{' + '#SNMPINDEX}']) !== '{#SNMPINDEX}') continue;\n    if (result !== null || !/^[0-9]+$/.test(r.used) || !/^[0-9]+$/.test(r.free)) throw 'Invalid RAM sample';\n    var u = Number(r.used), total = u + Number(r.free);\n    if (!(total > 0 && total <= 9007199254740991)) throw 'Invalid RAM total';\n    result = 100 * u / total;\n}\nif (result === null) throw 'Missing RAM sample';\nreturn result;"
+          error_handler: DISCARD_VALUE
       graph_prototypes:
       - uuid: b87a6e07f24944eab1e392a161b516f0
         name: CPU entity {#SNMPINDEX} (physical {#PHYS}) %
@@ -908,6 +949,139 @@ zabbix_export:
         value_type: CHAR
         history: 30d
         trends: '0'
+    - uuid: 003e5cb38ee84563ba1f9fe32e2e670f
+      name: Discover software MTP profiles
+      type: SNMP_AGENT
+      key: c8000v.mtp.discovery
+      snmp_oid: discovery[{#CAPACITY},1.3.6.1.4.1.9.9.86.1.6.4.1.2]
+      delay: 5m
+      filter:
+        conditions:
+        - macro: '{#CAPACITY}'
+          value: ^[1-9][0-9]*$
+          formulaid: A
+      lifetime: 7d
+      enabled_lifetime_type: DISABLE_AFTER
+      enabled_lifetime: 1d
+      item_prototypes:
+      - uuid: 60f1361653bb4bc6bee9af2ccda40c37
+        name: 'MTP profile {#SNMPINDEX}: Configured software sessions'
+        key: c8000v.mtp.capacity[{#SNMPINDEX}]
+        delay: 15s
+        history: 14d
+        tags:
+        - tag: component
+          value: mtp
+        type: SNMP_AGENT
+        snmp_oid: get[1.3.6.1.4.1.9.9.86.1.6.4.1.2.{#SNMPINDEX}]
+        description: Use exact GET. On IOS XE 17.18.05 a walk returned full capacity during an active call.
+      - uuid: f2bce8650e6845089bdcdec97fb39d98
+        name: 'MTP profile {#SNMPINDEX}: Free software sessions'
+        key: c8000v.mtp.free[{#SNMPINDEX}]
+        delay: 15s
+        history: 14d
+        tags:
+        - tag: component
+          value: mtp
+        type: SNMP_AGENT
+        snmp_oid: get[1.3.6.1.4.1.9.9.86.1.6.4.1.13.{#SNMPINDEX}]
+        description: Use exact GET. On IOS XE 17.18.05 a walk returned full capacity during an active call.
+      - uuid: 2cd2b10010b84271a4779cdfbb049662
+        name: 'MTP profile {#SNMPINDEX}: Used software sessions'
+        key: c8000v.mtp.used[{#SNMPINDEX}]
+        delay: 15s
+        history: 14d
+        tags:
+        - tag: component
+          value: mtp
+        type: CALCULATED
+        params: last(//c8000v.mtp.capacity[{#SNMPINDEX}])-last(//c8000v.mtp.free[{#SNMPINDEX}])-4294967296*(nodata(//c8000v.mtp.capacity[{#SNMPINDEX}],45s)+nodata(//c8000v.mtp.free[{#SNMPINDEX}],45s))
+        preprocessing:
+        - type: IN_RANGE
+          parameters:
+          - '0'
+          - '4294967295'
+          error_handler: DISCARD_VALUE
+      - uuid: cdf0972315b244aaaa8af3509e92ef92
+        name: 'MTP profile {#SNMPINDEX}: Session utilization'
+        key: c8000v.mtp.util[{#SNMPINDEX}]
+        delay: 15s
+        history: 14d
+        tags:
+        - tag: component
+          value: mtp
+        type: CALCULATED
+        params: 100*(last(//c8000v.mtp.capacity[{#SNMPINDEX}])-last(//c8000v.mtp.free[{#SNMPINDEX}]))/last(//c8000v.mtp.capacity[{#SNMPINDEX}])-4294967296*(nodata(//c8000v.mtp.capacity[{#SNMPINDEX}],45s)+nodata(//c8000v.mtp.free[{#SNMPINDEX}],45s))
+        preprocessing:
+        - type: IN_RANGE
+          parameters:
+          - '0'
+          - '100'
+          error_handler: DISCARD_VALUE
+        value_type: FLOAT
+        units: '%'
+        trigger_prototypes:
+        - uuid: 8b7a0a0ad8c14722a3a4f99635dc1e0f
+          name: 'MTP profile {#SNMPINDEX}: No free sessions (>= 100% for 30s)'
+          expression: nodata(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],45s)=0 and count(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)>=3 and min(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)>=100
+          priority: DISASTER
+          recovery_mode: RECOVERY_EXPRESSION
+          recovery_expression: count(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)>=2 and max(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)<100
+          tags:
+          - tag: scope
+            value: capacity
+        - uuid: d9d3a5b539c54395af81895e300218f4
+          name: 'MTP profile {#SNMPINDEX}: Very high utilization (>= {$C8000V.MTP.HIGH}% for 60s)'
+          expression: nodata(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],45s)=0 and count(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],62s)>=5 and min(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],62s)>={$C8000V.MTP.HIGH}
+          priority: HIGH
+          recovery_mode: RECOVERY_EXPRESSION
+          recovery_expression: count(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)>=2 and max(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)<{$C8000V.MTP.HIGH}
+          tags:
+          - tag: scope
+            value: capacity
+          dependencies:
+          - name: 'MTP profile {#SNMPINDEX}: No free sessions (>= 100% for 30s)'
+            expression: nodata(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],45s)=0 and count(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)>=3 and min(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)>=100
+            recovery_expression: count(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)>=2 and max(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)<100
+        - uuid: 064a39fa204f4aa59412fd6c361fcb21
+          name: 'MTP profile {#SNMPINDEX}: High utilization (>= {$C8000V.MTP.WARN}% for 180s)'
+          expression: nodata(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],45s)=0 and count(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],182s)>=13 and min(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],182s)>={$C8000V.MTP.WARN}
+          priority: WARNING
+          recovery_mode: RECOVERY_EXPRESSION
+          recovery_expression: count(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)>=2 and max(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)<{$C8000V.MTP.WARN}
+          tags:
+          - tag: scope
+            value: capacity
+          dependencies:
+          - name: 'MTP profile {#SNMPINDEX}: No free sessions (>= 100% for 30s)'
+            expression: nodata(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],45s)=0 and count(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)>=3 and min(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)>=100
+            recovery_expression: count(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)>=2 and max(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)<100
+          - name: 'MTP profile {#SNMPINDEX}: Very high utilization (>= {$C8000V.MTP.HIGH}% for 60s)'
+            expression: nodata(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],45s)=0 and count(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],62s)>=5 and min(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],62s)>={$C8000V.MTP.HIGH}
+            recovery_expression: count(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)>=2 and max(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],32s)<{$C8000V.MTP.HIGH}
+        - uuid: d4850725dc1f44668a842a84d304ce55
+          name: 'MTP profile {#SNMPINDEX}: No valid utilization data for 3 minutes'
+          priority: WARNING
+          expression: nodata(/Cisco Catalyst 8000V CPU and QFP by SNMP/c8000v.mtp.util[{#SNMPINDEX}],3m)=1
+      graph_prototypes:
+      - uuid: 8266e7bce2ab42358465c7182241c3fe
+        name: MTP profile {#SNMPINDEX} software sessions
+        graph_items:
+        - color: 2774A4
+          sortorder: '0'
+          item:
+            host: Cisco Catalyst 8000V CPU and QFP by SNMP
+            key: c8000v.mtp.capacity[{#SNMPINDEX}]
+        - color: 199C0D
+          sortorder: '1'
+          item:
+            host: Cisco Catalyst 8000V CPU and QFP by SNMP
+            key: c8000v.mtp.free[{#SNMPINDEX}]
+        - color: F7941D
+          sortorder: '2'
+          item:
+            host: Cisco Catalyst 8000V CPU and QFP by SNMP
+            key: c8000v.mtp.used[{#SNMPINDEX}]
     macros:
     - macro: '{$C8000V.POLL.INTERVAL}'
       value: '30'
@@ -943,6 +1117,10 @@ zabbix_export:
       value: '95'
     - macro: '{$C8000V.QFP.CRIT.REC}'
       value: '90'
+    - macro: '{$C8000V.MTP.WARN}'
+      value: '80'
+    - macro: '{$C8000V.MTP.HIGH}'
+      value: '90'
     dashboards:
     - uuid: 7bbe5214dc874ea891a2c2eb3efbb72e
       name: C8000V CPU and QFP
@@ -950,7 +1128,7 @@ zabbix_export:
       - name: Overview
         widgets:
         - type: svggraph
-          name: CPU, OS cores and QFP processing load (%) | 1 min
+          name: System utilization (%) | CPU, OS cores and QFP (1 min) + RAM
           width: '72'
           height: '11'
           fields:
@@ -959,7 +1137,7 @@ zabbix_export:
             value: 'CPU entity *: 1m busy'
           - type: STRING
             name: ds.0.color
-            value: '2479C4'
+            value: 2479C4
           - type: INTEGER
             name: ds.0.width
             value: '3'
@@ -971,7 +1149,7 @@ zabbix_export:
             value: 'OS core/group *: 1m busy'
           - type: STRING
             name: ds.1.color
-            value: '00897B'
+            value: 00897B
           - type: INTEGER
             name: ds.1.width
             value: '2'
@@ -983,7 +1161,7 @@ zabbix_export:
             value: 'QFP * 1m: processing load'
           - type: STRING
             name: ds.2.color
-            value: '64748B'
+            value: 64748B
           - type: INTEGER
             name: ds.2.width
             value: '2'
@@ -995,34 +1173,132 @@ zabbix_export:
             value: 'OS core/group *.0: 1m busy'
           - type: STRING
             name: or.0.color
-            value: 'E4572E'
+            value: E4572E
           - type: STRING
             name: or.1.items.0
             value: 'OS core/group *.1: 1m busy'
           - type: STRING
             name: or.1.color
-            value: '009E73'
+            value: 009E73
           - type: STRING
             name: or.2.items.0
             value: 'OS core/group *.2: 1m busy'
           - type: STRING
             name: or.2.color
-            value: '9467BD'
+            value: 9467BD
           - type: STRING
             name: or.3.items.0
             value: 'OS core/group *.3: 1m busy'
           - type: STRING
             name: or.3.color
-            value: 'E6A000'
+            value: E6A000
+          - type: INTEGER
+            name: legend_lines
+            value: '10'
+          - type: INTEGER
+            name: legend_columns
+            value: '2'
+          - type: INTEGER
+            name: legend_statistic
+            value: '0'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - name: ds.3.items.0
+            type: STRING
+            value: 'RAM entity *: System memory utilization'
+          - name: ds.3.color
+            type: STRING
+            value: C0268A
+          - name: ds.3.width
+            type: INTEGER
+            value: '3'
+          - name: ds.3.fill
+            type: INTEGER
+            value: '0'
+          - name: lefty_min
+            type: STRING
+            value: '0'
+          - name: lefty_max
+            type: STRING
+            value: '100'
+          - name: righty
+            type: INTEGER
+            value: '0'
+          - name: reference
+            type: STRING
+            value: CVSYS
+        - type: svggraph
+          name: Optional MTP | Sessions (left, 15 s) vs CPU, OS cores and QFP (right, %, 1 min)
+          width: '72'
+          height: '8'
+          fields:
+          - type: STRING
+            name: ds.0.items.0
+            value: 'CPU entity *: 1m busy'
+          - type: STRING
+            name: ds.0.color
+            value: 2479C4
+          - type: INTEGER
+            name: ds.0.width
+            value: '3'
+          - type: INTEGER
+            name: ds.0.fill
+            value: '0'
+          - type: STRING
+            name: ds.1.items.0
+            value: 'OS core/group *: 1m busy'
+          - type: STRING
+            name: ds.1.color
+            value: 00897B
+          - type: INTEGER
+            name: ds.1.width
+            value: '2'
+          - type: INTEGER
+            name: ds.1.fill
+            value: '0'
+          - type: STRING
+            name: ds.2.items.0
+            value: 'QFP * 1m: processing load'
+          - type: STRING
+            name: ds.2.color
+            value: 64748B
+          - type: INTEGER
+            name: ds.2.width
+            value: '2'
+          - type: INTEGER
+            name: ds.2.fill
+            value: '0'
+          - type: STRING
+            name: or.0.items.0
+            value: 'OS core/group *.0: 1m busy'
+          - type: STRING
+            name: or.0.color
+            value: E4572E
+          - type: STRING
+            name: or.1.items.0
+            value: 'OS core/group *.1: 1m busy'
+          - type: STRING
+            name: or.1.color
+            value: 009E73
+          - type: STRING
+            name: or.2.items.0
+            value: 'OS core/group *.2: 1m busy'
+          - type: STRING
+            name: or.2.color
+            value: 9467BD
+          - type: STRING
+            name: or.3.items.0
+            value: 'OS core/group *.3: 1m busy'
+          - type: STRING
+            name: or.3.color
+            value: E6A000
           - type: STRING
             name: lefty_min
             value: '0'
-          - type: STRING
-            name: lefty_max
-            value: '100'
           - type: INTEGER
             name: righty
-            value: '0'
+            value: '1'
           - type: INTEGER
             name: legend_lines
             value: '10'
@@ -1038,3 +1314,61 @@ zabbix_export:
           - type: INTEGER
             name: legend_lines_mode
             value: '1'
+          - type: STRING
+            name: ds.3.items.0
+            value: 'MTP profile *: Used software sessions'
+          - type: STRING
+            name: ds.3.color
+            value: D97706
+          - type: INTEGER
+            name: ds.3.type
+            value: '2'
+          - type: INTEGER
+            name: ds.3.width
+            value: '3'
+          - type: INTEGER
+            name: ds.3.fill
+            value: '0'
+          - name: righty_min
+            type: STRING
+            value: '0'
+          - name: ds.0.axisy
+            type: INTEGER
+            value: '1'
+          - name: ds.1.axisy
+            type: INTEGER
+            value: '1'
+          - name: ds.2.axisy
+            type: INTEGER
+            value: '1'
+          - name: righty_max
+            type: STRING
+            value: '100'
+          - name: righty_units
+            type: INTEGER
+            value: '1'
+          - name: righty_static_units
+            type: STRING
+            value: '%'
+          - name: lefty_units
+            type: INTEGER
+            value: '1'
+          - name: lefty_static_units
+            type: STRING
+            value: sessions
+          - name: ds.4.items.0
+            type: STRING
+            value: 'MTP profile *: Configured software sessions'
+          - name: ds.4.color
+            type: STRING
+            value: 8795A1
+          - name: ds.4.fill
+            type: INTEGER
+            value: '0'
+          - name: ds.4.width
+            type: INTEGER
+            value: '1'
+          - name: ds.4.type
+            type: INTEGER
+            value: '2'
+          y: '11'
