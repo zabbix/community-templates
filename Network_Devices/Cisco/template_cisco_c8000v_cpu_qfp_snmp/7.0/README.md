@@ -1,6 +1,6 @@
 # Cisco Catalyst 8000V CPU and QFP by SNMP
 
-**Release 7.0-8** for Zabbix 7.0 · Maintainer DevYves89
+**Release 7.0-9** for Zabbix 7.0 · Maintainer DevYves89
 
 Monitor Cisco Catalyst 8000V running IOS XE in Autonomous Mode. The template
 discovers CPU entities, OS cores or groups and QFP averaging intervals using
@@ -143,6 +143,17 @@ The single-call check used direct SNMP queries. Zabbix recorded idle MTP
 values and live RAM readings after import. Synthetic discovery tests covered
 2, 4, 8 and 16 reported cores. Concurrent calls, live capacity alarms and
 other VM sizes remain unverified.
+
+## Import and retention in 7.0-9
+
+Dependent items and discovery rules follow the master item schedule.
+The YAML omits their ignored delay fields, trend settings on text items
+and formula IDs for simple discovery filters. Zabbix can regenerate these
+fields during export. The configured polling intervals and filters are unchanged.
+
+History and trend periods are template defaults. Server-wide housekeeping
+overrides can replace nonzero retention periods. Check Administration →
+Housekeeping for the effective policy before estimating storage.
 
 ## JavaScript preprocessing in 7.0-8
 
