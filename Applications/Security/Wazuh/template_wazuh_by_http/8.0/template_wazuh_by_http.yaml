@@ -1,0 +1,3207 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+  - uuid: a571c0d144b14fd4a87a9d9b2aa9fcd6
+    name: Templates/Applications
+  templates:
+  - uuid: 0a82404504e642bd9a8f06c5c6953edb
+    template: Wazuh by HTTP
+    name: Wazuh by HTTP
+    description: |
+      Wazuh all-in-one: links the manager, indexer and dashboard templates. Link this template to a host that runs
+      all Wazuh components (all-in-one deployment). For a distributed deployment, link each sub-template to the host
+      that runs the matching component instead:
+      - Wazuh Manager by HTTP
+      - Wazuh Indexer by HTTP
+      - Wazuh Dashboard by HTTP
+
+      Create a dedicated read-only user named zbx_monitor for the Wazuh API and for the indexer, and set it in the
+      macros {$WAZUH.API.USER}, {$WAZUH.API.PASSWORD}, {$WAZUH.INDEXER.USER} and {$WAZUH.INDEXER.PASSWORD}.
+
+      Optional for Wazuh 4: link "Wazuh Manager by Zabbix agent" to the manager host for process, alerts.json freshness and
+      ossec.log checks. It is not included here because it requires a Zabbix agent on that host.
+
+      Host CPU, memory and disk metrics are not part of this template: link the standard Linux template as well.
+
+      Author: Rémi Piazza
+
+      Use "Wazuh 5 Manager by Zabbix agent" for optional local Wazuh 5 checks.
+    templates:
+    - name: Wazuh Manager by HTTP
+    - name: Wazuh Indexer by HTTP
+    - name: Wazuh Dashboard by HTTP
+    groups:
+    - name: Templates/Applications
+    tags:
+    - tag: class
+      value: application
+    - tag: target
+      value: wazuh
+  - uuid: 8a39fdd7382a4af28a0c1cf110ea9295
+    template: Wazuh Manager by HTTP
+    name: Wazuh Manager by HTTP
+    description: Monitors Wazuh 4 and 5 using the manager REST API with HTTPS certificate-chain and hostname verification.
+    groups:
+    - name: Templates/Applications
+    items:
+    - uuid: f4199769d30e42dbbc2aeba6b1514581
+      name: 'Wazuh Manager: Get core data'
+      type: SCRIPT
+      key: wazuh.api.core.get
+      delay: '{$WAZUH.API.INTERVAL}'
+      history: 1h
+      trends: '0'
+      value_type: TEXT
+      params: |
+        var params = JSON.parse(value);
+        var host = params.api_host || params.interface_host;
+        if (!/^(?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])$/i.test(host)
+                || !/^\d+$/.test(params.port) || Number(params.port) < 1 || Number(params.port) > 65535) {
+            throw 'Set a valid Wazuh API hostname and port.';
+        }
+        var base = 'https://' + host + ':' + params.port;
+
+        function request() {
+            // Zabbix 8 HttpRequest uses the system trust store of the collector.
+            var client = new HttpRequest({SSLVerifyPeer: true, SSLVerifyHost: true});
+            client.setProxy(params.proxy || '');
+            return client;
+        }
+
+        var auth = request();
+        if (!params.user || !params.password) {
+            throw 'Set the Wazuh manager monitoring credentials.';
+        }
+        auth.setHttpAuth(HTTPAUTH_BASIC, params.user, params.password);
+        var payload = auth.post(base + '/security/user/authenticate', '');
+        if (auth.getStatus() !== 200) {
+            throw 'Wazuh manager authentication failed (HTTP ' + auth.getStatus() + ').';
+        }
+        var token = JSON.parse(payload).data.token;
+        if (typeof token !== 'string' || !/^[a-z0-9_.-]+$/i.test(token)) {
+            throw 'Wazuh manager returned an invalid token.';
+        }
+        var api = request();
+        api.addHeader('Authorization: Bearer ' + token);
+
+        function get(path) {
+            var response = api.get(base + path);
+            if (api.getStatus() !== 200) {
+                throw 'Wazuh API GET ' + path + ' failed (HTTP ' + api.getStatus() + ').';
+            }
+            var data = JSON.parse(response);
+            if (typeof data.error !== 'undefined' && data.error !== 0) {
+                throw 'Wazuh API GET ' + path + ' returned API error ' + Number(data.error) + '.';
+            }
+            return data.data;
+        }
+
+        function localNode() {
+            var name = params.node || get('/cluster/local/info').affected_items[0].node;
+            if (!name || typeof name !== 'string') {
+                throw 'The Wazuh manager did not report its local node name.';
+            }
+            return encodeURIComponent(name);
+        }
+
+        var rawVersion = String(get('/').api_version);
+        var match = rawVersion.match(/^v?([45])\./);
+        if (!match) {
+            throw 'The Wazuh manager did not report a supported API major version.';
+        }
+        var major = Number(match[1]);
+        var cluster = get('/cluster/status');
+        var summary = get('/agents/summary/status');
+        var state;
+        var daemons = {};
+        var readiness;
+        var detector;
+        var nodes;
+        var version;
+
+        if (major === 5) {
+            state = get('/cluster/' + localNode() + '/status').affected_items[0];
+            readiness = typeof state.ready === 'boolean' ? Number(state.ready) : undefined;
+            var modules = (state['wazuh-manager-modulesd'] || {}).modules || {};
+            var vd = modules['vulnerability-detector'];
+            if (vd && typeof vd.enabled === 'boolean') {
+                detector = {
+                    enabled: Number(vd.enabled),
+                    status: typeof vd.status === 'string' ? vd.status : undefined,
+                    updated: typeof vd.last_successful_update === 'number' && vd.last_successful_update > 0
+                        ? vd.last_successful_update : undefined
+                };
+            }
+            Object.keys(state).forEach(function (name) {
+                var daemon = state[name];
+                if (daemon && typeof daemon.running === 'boolean') {
+                    // Keep the 4.x discovery identities for daemons that were renamed.
+                    daemons[name.replace(/^wazuh-manager-/, 'wazuh-')] = daemon.running
+                        ? (daemon.ready === false ? 'not_ready' : 'running') : 'stopped';
+                }
+            });
+            version = rawVersion;
+            if (params.cluster_enabled === '0' || params.cluster_enabled === '1') {
+                cluster.enabled = params.cluster_enabled === '1' ? 'yes' : 'no';
+            }
+            else if (cluster.running === 'yes') {
+                cluster.enabled = 'yes';
+            }
+        }
+        else {
+            daemons = get('/manager/status').affected_items[0];
+            version = get('/manager/info').affected_items[0].version;
+        }
+
+        if (cluster.running === 'yes') {
+            nodes = get('/cluster/nodes?limit=1').total_affected_items;
+        }
+
+        return JSON.stringify({
+            info: {data: {affected_items: [{version: version}]}},
+            status: {data: {affected_items: [daemons]}},
+            cluster: {data: cluster},
+            summary: {data: summary},
+            ready: readiness,
+            detector: detector,
+            cluster_nodes: nodes
+        });
+      parameters:
+      - name: interface_host
+        value: '{HOST.CONN}'
+      - name: api_host
+        value: '{$WAZUH.API.HOST}'
+      - name: port
+        value: '{$WAZUH.API.PORT}'
+      - name: user
+        value: '{$WAZUH.API.USER}'
+      - name: password
+        value: '{$WAZUH.API.PASSWORD}'
+      - name: proxy
+        value: '{$WAZUH.API.HTTP.PROXY}'
+      - name: node
+        value: '{$WAZUH.API.NODE}'
+      - name: cluster_enabled
+        value: '{$WAZUH.CLUSTER.ENABLED}'
+      timeout: 30s
+      description: Collects API version, manager daemon state, cluster state and agent counters. Chooses the REST paths for
+        Wazuh 4 or 5.
+      tags:
+      - tag: component
+        value: raw
+      triggers:
+      - uuid: 79ac58a0d6e84bbab422fa3f95b9c8fa
+        expression: nodata(/Wazuh Manager by HTTP/wazuh.api.core.get,{$WAZUH.API.NODATA.TIME})=1
+        name: 'Wazuh Manager: API is unavailable or not returning data'
+        priority: HIGH
+        description: No data received from the Wazuh API. Check the manager service, the API port, the credentials and the
+          TLS trust (the item error message gives the reason).
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 49373e5f1a584a5cbc93003a92ad806e
+      name: 'Wazuh Manager: Get agents list'
+      type: SCRIPT
+      key: wazuh.api.agents.get
+      delay: '{$WAZUH.API.AGENTS.INTERVAL}'
+      history: '0'
+      trends: '0'
+      value_type: TEXT
+      params: |
+        var params = JSON.parse(value);
+        var host = params.api_host || params.interface_host;
+        if (!/^(?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])$/i.test(host)
+                || !/^\d+$/.test(params.port) || Number(params.port) < 1 || Number(params.port) > 65535) {
+            throw 'Set a valid Wazuh API hostname and port.';
+        }
+        var base = 'https://' + host + ':' + params.port;
+
+        function request() {
+            // Zabbix 8 HttpRequest uses the system trust store of the collector.
+            var client = new HttpRequest({SSLVerifyPeer: true, SSLVerifyHost: true});
+            client.setProxy(params.proxy || '');
+            return client;
+        }
+
+        var auth = request();
+        if (!params.user || !params.password) {
+            throw 'Set the Wazuh manager monitoring credentials.';
+        }
+        auth.setHttpAuth(HTTPAUTH_BASIC, params.user, params.password);
+        var payload = auth.post(base + '/security/user/authenticate', '');
+        if (auth.getStatus() !== 200) {
+            throw 'Wazuh manager authentication failed (HTTP ' + auth.getStatus() + ').';
+        }
+        var token = JSON.parse(payload).data.token;
+        if (typeof token !== 'string' || !/^[a-z0-9_.-]+$/i.test(token)) {
+            throw 'Wazuh manager returned an invalid token.';
+        }
+        var api = request();
+        api.addHeader('Authorization: Bearer ' + token);
+
+        function get(path) {
+            var response = api.get(base + path);
+            if (api.getStatus() !== 200) {
+                throw 'Wazuh API GET ' + path + ' failed (HTTP ' + api.getStatus() + ').';
+            }
+            var data = JSON.parse(response);
+            if (typeof data.error !== 'undefined' && data.error !== 0) {
+                throw 'Wazuh API GET ' + path + ' returned API error ' + Number(data.error) + '.';
+            }
+            return data.data;
+        }
+
+        var offset = 0;
+        var agents = [];
+        var seen = {};
+        var codes = {active: 0, disconnected: 1, never_connected: 2, pending: 3};
+        var maximumPages = 250;
+
+        // Use stable ID ordering and publish discovery only after reading all pages.
+        for (var page = 0; page < maximumPages; page++) {
+            var data = get('/agents?select=id,name,ip,status,version,lastKeepAlive&sort=id&limit=500&offset=' + offset);
+            var batch = data.affected_items;
+            if (!Array.isArray(batch) || typeof data.total_affected_items !== 'number') {
+                throw 'Wazuh returned an invalid agent list.';
+            }
+            batch.forEach(function (agent) {
+                if (!/^\d+$/.test(agent.id) || seen[agent.id]) {
+                    throw 'The Wazuh agent list changed during pagination.';
+                }
+                seen[agent.id] = true;
+                var keepalive = Date.parse(agent.lastKeepAlive);
+                agents.push({
+                    id: agent.id,
+                    name: agent.name,
+                    ip: agent.ip || '',
+                    version: agent.version || '',
+                    st: Object.prototype.hasOwnProperty.call(codes, agent.status) ? codes[agent.status] : 4,
+                    keepalive: isNaN(keepalive) ? undefined : Math.floor(keepalive / 1000)
+                });
+            });
+            offset += batch.length;
+            if (offset >= data.total_affected_items) {
+                return JSON.stringify(agents);
+            }
+            if (!batch.length) {
+                throw 'The Wazuh agent list ended before its reported total.';
+            }
+        }
+        throw 'Wazuh agent pagination limit reached.';
+      parameters:
+      - name: interface_host
+        value: '{HOST.CONN}'
+      - name: api_host
+        value: '{$WAZUH.API.HOST}'
+      - name: port
+        value: '{$WAZUH.API.PORT}'
+      - name: user
+        value: '{$WAZUH.API.USER}'
+      - name: password
+        value: '{$WAZUH.API.PASSWORD}'
+      - name: proxy
+        value: '{$WAZUH.API.HTTP.PROXY}'
+      timeout: 30s
+      description: Retrieves agent identity, connection state, version and last keepalive in ID order with pagination.
+      tags:
+      - tag: component
+        value: raw
+    - uuid: 2d3145fc4a914d5abd7ca4680742d669
+      name: 'Wazuh Manager: Get configuration validation'
+      type: SCRIPT
+      key: wazuh.api.validation.get
+      delay: '{$WAZUH.API.VALIDATION.INTERVAL}'
+      history: '0'
+      trends: '0'
+      value_type: TEXT
+      params: |
+        var params = JSON.parse(value);
+        var host = params.api_host || params.interface_host;
+        if (!/^(?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])$/i.test(host)
+                || !/^\d+$/.test(params.port) || Number(params.port) < 1 || Number(params.port) > 65535) {
+            throw 'Set a valid Wazuh API hostname and port.';
+        }
+        var base = 'https://' + host + ':' + params.port;
+
+        function request() {
+            // Zabbix 8 HttpRequest uses the system trust store of the collector.
+            var client = new HttpRequest({SSLVerifyPeer: true, SSLVerifyHost: true});
+            client.setProxy(params.proxy || '');
+            return client;
+        }
+
+        var auth = request();
+        if (!params.user || !params.password) {
+            throw 'Set the Wazuh manager monitoring credentials.';
+        }
+        auth.setHttpAuth(HTTPAUTH_BASIC, params.user, params.password);
+        var payload = auth.post(base + '/security/user/authenticate', '');
+        if (auth.getStatus() !== 200) {
+            throw 'Wazuh manager authentication failed (HTTP ' + auth.getStatus() + ').';
+        }
+        var token = JSON.parse(payload).data.token;
+        if (typeof token !== 'string' || !/^[a-z0-9_.-]+$/i.test(token)) {
+            throw 'Wazuh manager returned an invalid token.';
+        }
+        var api = request();
+        api.addHeader('Authorization: Bearer ' + token);
+
+        function get(path) {
+            var response = api.get(base + path);
+            if (api.getStatus() !== 200) {
+                throw 'Wazuh API GET ' + path + ' failed (HTTP ' + api.getStatus() + ').';
+            }
+            var data = JSON.parse(response);
+            if (typeof data.error !== 'undefined' && data.error !== 0) {
+                throw 'Wazuh API GET ' + path + ' returned API error ' + Number(data.error) + '.';
+            }
+            return data.data;
+        }
+
+        function majorVersion() {
+            var version = String(get('/').api_version).match(/^v?([45])\./);
+            if (!version) {
+                throw 'The Wazuh manager did not report a supported API major version.';
+            }
+            return Number(version[1]);
+        }
+
+        function localNode() {
+            var name = params.node || get('/cluster/local/info').affected_items[0].node;
+            if (!name || typeof name !== 'string') {
+                throw 'The Wazuh manager did not report its local node name.';
+            }
+            return encodeURIComponent(name);
+        }
+
+        var major = majorVersion();
+        var report = major === 5
+            ? get('/cluster/configuration/validation?nodes_list=' + localNode())
+            : get('/manager/configuration/validation');
+        if (report.affected_items.length !== 1 || !report.affected_items[0].status) {
+            throw 'Wazuh manager did not return configuration validation for the monitored node.';
+        }
+        return JSON.stringify({validation: {data: report}});
+      parameters:
+      - name: interface_host
+        value: '{HOST.CONN}'
+      - name: api_host
+        value: '{$WAZUH.API.HOST}'
+      - name: port
+        value: '{$WAZUH.API.PORT}'
+      - name: user
+        value: '{$WAZUH.API.USER}'
+      - name: password
+        value: '{$WAZUH.API.PASSWORD}'
+      - name: proxy
+        value: '{$WAZUH.API.HTTP.PROXY}'
+      - name: node
+        value: '{$WAZUH.API.NODE}'
+      timeout: 30s
+      description: Checks the manager configuration using the version-specific REST endpoint.
+      tags:
+      - tag: component
+        value: raw
+    - uuid: b3ca793a842c4490a6f6fd9397d51f0e
+      name: 'Wazuh Manager: Version'
+      type: DEPENDENT
+      key: wazuh.manager.version
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      description: Installed Wazuh manager version. Every value is kept so that the change trigger can compare two consecutive
+        values.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.info.data.affected_items[0].version
+      master_item:
+        key: wazuh.api.core.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: manager
+      triggers:
+      - uuid: 7c5144a478304b638c0175e3398be5e4
+        expression: change(/Wazuh Manager by HTTP/wazuh.manager.version)=1 and length(last(/Wazuh Manager by HTTP/wazuh.manager.version))>0
+        name: 'Wazuh Manager: Version has changed'
+        opdata: 'Current version: {ITEM.LASTVALUE1}'
+        priority: INFO
+        description: The Wazuh manager version has changed (upgrade or downgrade).
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: notice
+    - uuid: 277daecaabf9422c82d8c87d3d8209ce
+      name: 'Wazuh Manager: Configuration validation'
+      type: DEPENDENT
+      key: wazuh.manager.config.valid
+      history: 31d
+      trends: '0'
+      value_type: UNSIGNED
+      description: 'Result of the manager configuration validation. Possible values: 0 - OK, 1 - KO.'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.validation.data.affected_items[0].status
+      - type: JAVASCRIPT
+        parameters:
+        - |
+          var v = String(value).replace(/"/g, '');
+          return v === 'OK' ? 0 : 1;
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      master_item:
+        key: wazuh.api.validation.get
+      valuemap:
+        name: Wazuh configuration validation
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: manager
+      triggers:
+      - uuid: 96d71095c0504f7abb1490ac0003c670
+        expression: last(/Wazuh Manager by HTTP/wazuh.manager.config.valid)=1
+        name: 'Wazuh Manager: Configuration is invalid'
+        priority: AVERAGE
+        description: The manager reports an invalid configuration. A restart or reload would fail until it is fixed.
+        dependencies:
+        - name: 'Wazuh Manager: API is unavailable or not returning data'
+          expression: nodata(/Wazuh Manager by HTTP/wazuh.api.core.get,{$WAZUH.API.NODATA.TIME})=1
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: ccd2277baf434306bcb55feec552248a
+      name: 'Wazuh Manager: Cluster enabled'
+      type: DEPENDENT
+      key: wazuh.cluster.enabled
+      history: 31d
+      trends: '0'
+      value_type: UNSIGNED
+      description: Whether the Wazuh cluster is enabled on this node.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.cluster.data.enabled
+        error_handler: DISCARD_VALUE
+      - type: JAVASCRIPT
+        parameters:
+        - |
+          return String(value).replace(/"/g, '') === 'yes' ? 1 : 0;
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: wazuh.api.core.get
+      valuemap:
+        name: Wazuh yes/no
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: cluster
+    - uuid: 317b3e9cf0fb4d17b3b3a0e18c492d17
+      name: 'Wazuh Manager: Cluster running'
+      type: DEPENDENT
+      key: wazuh.cluster.running
+      history: 31d
+      trends: '0'
+      value_type: UNSIGNED
+      description: Whether the Wazuh cluster daemon is running.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.cluster.data.running
+      - type: JAVASCRIPT
+        parameters:
+        - |
+          return String(value).replace(/"/g, '') === 'yes' ? 1 : 0;
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: wazuh.api.core.get
+      valuemap:
+        name: Wazuh yes/no
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: cluster
+      triggers:
+      - uuid: 8abc663288744ddca3878c2ed84e004b
+        expression: last(/Wazuh Manager by HTTP/wazuh.cluster.enabled)=1 and last(/Wazuh Manager by HTTP/wazuh.cluster.running)=0
+        name: 'Wazuh Manager: Cluster daemon is not running'
+        priority: HIGH
+        description: The cluster is enabled but the cluster daemon is not running on this node.
+        dependencies:
+        - name: 'Wazuh Manager: API is unavailable or not returning data'
+          expression: nodata(/Wazuh Manager by HTTP/wazuh.api.core.get,{$WAZUH.API.NODATA.TIME})=1
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: e9e0d75c0ff24c44a3fee8fc804216a5
+      name: 'Wazuh Manager: Agents: Active'
+      type: DEPENDENT
+      key: wazuh.agents.active
+      history: 31d
+      value_type: UNSIGNED
+      description: 'Number of agents in connection state: active.'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.summary.data.connection.active
+      master_item:
+        key: wazuh.api.core.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: agents
+    - uuid: fb0769ad7d5b47b0a890680470c88b94
+      name: 'Wazuh Manager: Agents: Disconnected'
+      type: DEPENDENT
+      key: wazuh.agents.disconnected
+      history: 31d
+      value_type: UNSIGNED
+      description: 'Number of agents in connection state: disconnected.'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.summary.data.connection.disconnected
+      master_item:
+        key: wazuh.api.core.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: agents
+      triggers:
+      - uuid: e734cba324b84cde85075a2d275208e2
+        expression: min(/Wazuh Manager by HTTP/wazuh.agents.disconnected,15m)>{$WAZUH.AGENTS.DISCONNECTED.MAX.WARN}
+        name: 'Wazuh Manager: Too many agents disconnected'
+        opdata: 'Disconnected agents: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: The number of disconnected agents has been above the threshold for 15 minutes.
+        dependencies:
+        - name: 'Wazuh Manager: API is unavailable or not returning data'
+          expression: nodata(/Wazuh Manager by HTTP/wazuh.api.core.get,{$WAZUH.API.NODATA.TIME})=1
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: eaac1086d81448daaa85fa8c0ffa78bd
+      name: 'Wazuh Manager: Agents: Never connected'
+      type: DEPENDENT
+      key: wazuh.agents.never_connected
+      history: 31d
+      value_type: UNSIGNED
+      description: 'Number of agents in connection state: never connected.'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.summary.data.connection.never_connected
+      master_item:
+        key: wazuh.api.core.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: agents
+    - uuid: 9d9fbf58f6a74d22920334c311380925
+      name: 'Wazuh Manager: Agents: Pending'
+      type: DEPENDENT
+      key: wazuh.agents.pending
+      history: 31d
+      value_type: UNSIGNED
+      description: 'Number of agents in connection state: pending.'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.summary.data.connection.pending
+      master_item:
+        key: wazuh.api.core.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: agents
+    - uuid: 3a05c856d8f449099784c85530b189e8
+      name: 'Wazuh Manager: Agents: Total'
+      type: DEPENDENT
+      key: wazuh.agents.total
+      history: 31d
+      value_type: UNSIGNED
+      description: 'Number of agents in connection state: total.'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.summary.data.connection.total
+      master_item:
+        key: wazuh.api.core.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: agents
+    - uuid: 543601a148b84245ad21157d7291907b
+      name: 'Wazuh Manager: Agents: Configuration not synced'
+      type: DEPENDENT
+      key: wazuh.agents.config.not_synced
+      history: 31d
+      value_type: UNSIGNED
+      description: Count of unsynchronized agent configurations reported by the Wazuh 4 API.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.summary.data.configuration.not_synced
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.api.core.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: agents
+    - uuid: aa8c0d63880c49128039b290e8428ae2
+      name: 'Wazuh Manager: Get daemon statistics'
+      type: SCRIPT
+      key: wazuh.api.daemons.stats.get
+      value_type: TEXT
+      history: '0'
+      trends: '0'
+      timeout: 30s
+      delay: '{$WAZUH.API.STATS.INTERVAL}'
+      params: |
+        var params = JSON.parse(value);
+        var host = params.api_host || params.interface_host;
+        if (!/^(?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])$/i.test(host)
+                || !/^\d+$/.test(params.port) || Number(params.port) < 1 || Number(params.port) > 65535) {
+            throw 'Set a valid Wazuh API hostname and port.';
+        }
+        var base = 'https://' + host + ':' + params.port;
+
+        function request() {
+            // Zabbix 8 HttpRequest uses the system trust store of the collector.
+            var client = new HttpRequest({SSLVerifyPeer: true, SSLVerifyHost: true});
+            client.setProxy(params.proxy || '');
+            return client;
+        }
+
+        var auth = request();
+        if (!params.user || !params.password) {
+            throw 'Set the Wazuh manager monitoring credentials.';
+        }
+        auth.setHttpAuth(HTTPAUTH_BASIC, params.user, params.password);
+        var payload = auth.post(base + '/security/user/authenticate', '');
+        if (auth.getStatus() !== 200) {
+            throw 'Wazuh manager authentication failed (HTTP ' + auth.getStatus() + ').';
+        }
+        var token = JSON.parse(payload).data.token;
+        if (typeof token !== 'string' || !/^[a-z0-9_.-]+$/i.test(token)) {
+            throw 'Wazuh manager returned an invalid token.';
+        }
+        var api = request();
+        api.addHeader('Authorization: Bearer ' + token);
+
+        function get(path) {
+            var response = api.get(base + path);
+            if (api.getStatus() !== 200) {
+                throw 'Wazuh API GET ' + path + ' failed (HTTP ' + api.getStatus() + ').';
+            }
+            var data = JSON.parse(response);
+            if (typeof data.error !== 'undefined' && data.error !== 0) {
+                throw 'Wazuh API GET ' + path + ' returned API error ' + Number(data.error) + '.';
+            }
+            return data.data;
+        }
+
+        function majorVersion() {
+            var version = String(get('/').api_version).match(/^v?([45])\./);
+            if (!version) {
+                throw 'The Wazuh manager did not report a supported API major version.';
+            }
+            return Number(version[1]);
+        }
+
+        function localNode() {
+            var name = params.node || get('/cluster/local/info').affected_items[0].node;
+            if (!name || typeof name !== 'string') {
+                throw 'The Wazuh manager did not report its local node name.';
+            }
+            return encodeURIComponent(name);
+        }
+
+        if (majorVersion() < 5) {
+            return '{}';
+        }
+        var report = get('/cluster/' + localNode() + '/daemons/stats').affected_items;
+        var result = {analysis: {}, remoted: {}};
+        report.forEach(function (entry) {
+            if (entry.name === 'wazuh-manager-analysisd') {
+                (entry.global || []).forEach(function (metric) {
+                    if (metric.enabled && typeof metric.value === 'number') {
+                        result.analysis[metric.name] = metric.value;
+                    }
+                });
+            }
+            else if (entry.name === 'wazuh-manager-remoted') {
+                result.remoted = entry.metrics || {};
+            }
+        });
+        return JSON.stringify(result);
+      parameters:
+      - name: interface_host
+        value: '{HOST.CONN}'
+      - name: api_host
+        value: '{$WAZUH.API.HOST}'
+      - name: port
+        value: '{$WAZUH.API.PORT}'
+      - name: user
+        value: '{$WAZUH.API.USER}'
+      - name: password
+        value: '{$WAZUH.API.PASSWORD}'
+      - name: proxy
+        value: '{$WAZUH.API.HTTP.PROXY}'
+      - name: node
+        value: '{$WAZUH.API.NODE}'
+      description: Collects daemon statistics on Wazuh 5.
+    - uuid: 22f75e028263492da2b3f28d0c6fc425
+      name: 'Wazuh Manager: Get agent listener tls status'
+      type: SCRIPT
+      key: wazuh.api.remoted.tls.get
+      value_type: TEXT
+      history: '0'
+      trends: '0'
+      timeout: 30s
+      delay: '{$WAZUH.API.REMOTED.TLS.INTERVAL}'
+      params: |
+        if (JSON.parse(value).enabled === '0') { return '{}'; }
+
+        var params = JSON.parse(value);
+        var host = params.api_host || params.interface_host;
+        if (!/^(?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])$/i.test(host)
+                || !/^\d+$/.test(params.port) || Number(params.port) < 1 || Number(params.port) > 65535) {
+            throw 'Set a valid Wazuh API hostname and port.';
+        }
+        var base = 'https://' + host + ':' + params.port;
+
+        function request() {
+            // Zabbix 8 HttpRequest uses the system trust store of the collector.
+            var client = new HttpRequest({SSLVerifyPeer: true, SSLVerifyHost: true});
+            client.setProxy(params.proxy || '');
+            return client;
+        }
+
+        var auth = request();
+        if (!params.user || !params.password) {
+            throw 'Set the Wazuh manager monitoring credentials.';
+        }
+        auth.setHttpAuth(HTTPAUTH_BASIC, params.user, params.password);
+        var payload = auth.post(base + '/security/user/authenticate', '');
+        if (auth.getStatus() !== 200) {
+            throw 'Wazuh manager authentication failed (HTTP ' + auth.getStatus() + ').';
+        }
+        var token = JSON.parse(payload).data.token;
+        if (typeof token !== 'string' || !/^[a-z0-9_.-]+$/i.test(token)) {
+            throw 'Wazuh manager returned an invalid token.';
+        }
+        var api = request();
+        api.addHeader('Authorization: Bearer ' + token);
+
+        function get(path) {
+            var response = api.get(base + path);
+            if (api.getStatus() !== 200) {
+                throw 'Wazuh API GET ' + path + ' failed (HTTP ' + api.getStatus() + ').';
+            }
+            var data = JSON.parse(response);
+            if (typeof data.error !== 'undefined' && data.error !== 0) {
+                throw 'Wazuh API GET ' + path + ' returned API error ' + Number(data.error) + '.';
+            }
+            return data.data;
+        }
+
+        function majorVersion() {
+            var version = String(get('/').api_version).match(/^v?([45])\./);
+            if (!version) {
+                throw 'The Wazuh manager did not report a supported API major version.';
+            }
+            return Number(version[1]);
+        }
+
+        function localNode() {
+            var name = params.node || get('/cluster/local/info').affected_items[0].node;
+            if (!name || typeof name !== 'string') {
+                throw 'The Wazuh manager did not report its local node name.';
+            }
+            return encodeURIComponent(name);
+        }
+
+        if (majorVersion() < 5) {
+            return '{}';
+        }
+        var report = get('/cluster/' + localNode() + '/daemons/remoted/tls').affected_items[0];
+        if (report.available !== true) {
+            return JSON.stringify({available: 0});
+        }
+        var bundle = report.ca_bundle || {};
+        return JSON.stringify({
+            available: 1,
+            expiry: (report.listener || {}).not_after_ts,
+            chain_valid: typeof bundle.chain_valid === 'boolean' ? Number(bundle.chain_valid) : undefined
+        });
+      parameters:
+      - name: interface_host
+        value: '{HOST.CONN}'
+      - name: api_host
+        value: '{$WAZUH.API.HOST}'
+      - name: port
+        value: '{$WAZUH.API.PORT}'
+      - name: user
+        value: '{$WAZUH.API.USER}'
+      - name: password
+        value: '{$WAZUH.API.PASSWORD}'
+      - name: proxy
+        value: '{$WAZUH.API.HTTP.PROXY}'
+      - name: node
+        value: '{$WAZUH.API.NODE}'
+      - name: enabled
+        value: '{$WAZUH.API.REMOTED.TLS.MONITOR}'
+      description: Collects agent listener tls status on Wazuh 5.
+    - uuid: 6e7347956de9403a84e94f9f60d0a693
+      name: 'Wazuh Manager: Ready to process events'
+      type: DEPENDENT
+      key: wazuh.manager.ready
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.ready
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.api.core.get
+      valuemap:
+        name: Wazuh yes/no
+      triggers:
+      - uuid: b7e95390ac9b45e593b9ec8d833ba3c7
+        expression: count(/Wazuh Manager by HTTP/wazuh.manager.ready,#3,"eq","0")=3
+        name: 'Wazuh Manager: Node is not ready'
+        priority: HIGH
+        tags:
+        - tag: scope
+          value: availability
+        dependencies:
+        - name: 'Wazuh Manager: API is unavailable or not returning data'
+          expression: nodata(/Wazuh Manager by HTTP/wazuh.api.core.get,{$WAZUH.API.NODATA.TIME})=1
+    - uuid: eaf4a9897ca54b32a85fc2968261462e
+      name: 'Wazuh Manager: Connected cluster nodes'
+      type: DEPENDENT
+      key: wazuh.cluster.nodes.connected
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.cluster_nodes
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.api.core.get
+      triggers:
+      - uuid: 6f6c3b06c9f4490f83943bc6268a07ab
+        expression: max(/Wazuh Manager by HTTP/wazuh.cluster.nodes.connected,#3)<{$WAZUH.CLUSTER.NODES.MIN} and last(/Wazuh
+          Manager by HTTP/wazuh.cluster.running)=1
+        name: 'Wazuh Manager: Too few connected cluster nodes'
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: availability
+        dependencies:
+        - name: 'Wazuh Manager: API is unavailable or not returning data'
+          expression: nodata(/Wazuh Manager by HTTP/wazuh.api.core.get,{$WAZUH.API.NODATA.TIME})=1
+    - uuid: fcb99ce327dc4a24b487e06d7e4ffeab
+      name: 'Wazuh Manager: Processed events per second'
+      type: DEPENDENT
+      key: wazuh.manager.v5.events.rate
+      history: 31d
+      value_type: FLOAT
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.analysis['router.eps.1m']
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.api.daemons.stats.get
+      units: eps
+    - uuid: 458e89c5e3d347d7be312bf2fcb1a91e
+      name: 'Wazuh Manager: Dropped events per second'
+      type: DEPENDENT
+      key: wazuh.manager.v5.events.dropped.rate
+      history: 31d
+      value_type: FLOAT
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.analysis['router.events.dropped']
+        error_handler: DISCARD_VALUE
+      - type: CHANGE_PER_SECOND
+      master_item:
+        key: wazuh.api.daemons.stats.get
+      units: eps
+    - uuid: a29f9292fd7946aaa557c01f57b28ce7
+      name: 'Wazuh Manager: Processing queue usage'
+      type: DEPENDENT
+      key: wazuh.manager.v5.queue.used
+      history: 31d
+      value_type: FLOAT
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.analysis['router.queue.usage.percent']
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.api.daemons.stats.get
+      units: '%'
+      triggers:
+      - uuid: e679885516f447e39e39691081093b33
+        expression: min(/Wazuh Manager by HTTP/wazuh.manager.v5.queue.used,#3)>{$WAZUH.ANALYSIS.QUEUE.MAX.WARN}
+        name: 'Wazuh Manager: Event processing queue usage is high'
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: availability
+        dependencies:
+        - name: 'Wazuh Manager: API is unavailable or not returning data'
+          expression: nodata(/Wazuh Manager by HTTP/wazuh.api.core.get,{$WAZUH.API.NODATA.TIME})=1
+    - uuid: 3f9b496027494847ab64ef9b8e6ebce0
+      name: 'Wazuh Manager: Agent events received per second'
+      type: DEPENDENT
+      key: wazuh.manager.v5.remoted.received
+      history: 31d
+      value_type: FLOAT
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.remoted.messages.received_breakdown.events
+        error_handler: DISCARD_VALUE
+      - type: CHANGE_PER_SECOND
+      master_item:
+        key: wazuh.api.daemons.stats.get
+      units: eps
+    - uuid: d9e0b36db1264f6e9844b061ae49027c
+      name: 'Wazuh Manager: Agent messages discarded per second'
+      type: DEPENDENT
+      key: wazuh.manager.v5.remoted.discarded
+      history: 31d
+      value_type: FLOAT
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.remoted.messages.received_breakdown.discarded
+        error_handler: DISCARD_VALUE
+      - type: CHANGE_PER_SECOND
+      master_item:
+        key: wazuh.api.daemons.stats.get
+      units: eps
+    - uuid: c84823e6f3df44ea84e5e513b43728e3
+      name: 'Wazuh Manager: Agent TCP sessions'
+      type: DEPENDENT
+      key: wazuh.manager.v5.remoted.sessions
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.remoted.tcp_sessions
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.api.daemons.stats.get
+    - uuid: 58c06bb656de4a519dc685143e06f459
+      name: 'Wazuh Manager: Agent requests rejected by backpressure per second'
+      type: DEPENDENT
+      key: wazuh.manager.v5.remoted.backpressure.rate
+      history: 31d
+      value_type: FLOAT
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.remoted.http_server.backpressure.rejected_total
+        error_handler: DISCARD_VALUE
+      - type: CHANGE_PER_SECOND
+      master_item:
+        key: wazuh.api.daemons.stats.get
+      units: rps
+    - uuid: dfe708b41fdb4acb9463d4df9dd5d8da
+      name: 'Wazuh Manager: Agent HTTPS authentication rejections per second'
+      type: DEPENDENT
+      key: wazuh.manager.v5.remoted.auth.rejected.rate
+      history: 31d
+      value_type: FLOAT
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.remoted.http_server.auth_rejections.total
+        error_handler: DISCARD_VALUE
+      - type: CHANGE_PER_SECOND
+      master_item:
+        key: wazuh.api.daemons.stats.get
+      units: rps
+    - uuid: bb91254f22bc49d1a8ba4bec5e284caa
+      name: 'Wazuh Manager: Agent enrollments accepted per second'
+      type: DEPENDENT
+      key: wazuh.manager.v5.remoted.enrollment.accepted.rate
+      history: 31d
+      value_type: FLOAT
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.remoted.http_server.enrollment.accepted
+        error_handler: DISCARD_VALUE
+      - type: CHANGE_PER_SECOND
+      master_item:
+        key: wazuh.api.daemons.stats.get
+      units: rps
+    - uuid: 2de3aeea99104bb1befc46232bd16389
+      name: 'Wazuh Manager: Stateful agent requests p99 latency'
+      type: DEPENDENT
+      key: wazuh.manager.v5.remoted.stateful.p99
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.remoted.http_server.latency.stateful.p99
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.api.daemons.stats.get
+      units: us
+    - uuid: 6e92b7b7a55640b58c2300fde5f294c5
+      name: 'Wazuh Manager: Vulnerability scans blocked by indexer per second'
+      type: DEPENDENT
+      key: wazuh.manager.v5.remoted.vd.indexer.errors.rate
+      history: 31d
+      value_type: FLOAT
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.remoted.http_server.vd_scan.indexer_unavailable
+        error_handler: DISCARD_VALUE
+      - type: CHANGE_PER_SECOND
+      master_item:
+        key: wazuh.api.daemons.stats.get
+      units: rps
+    - uuid: d4e6fe1a157e4384868085ea159f24ac
+      name: 'Wazuh Manager: Vulnerability detector enabled'
+      type: DEPENDENT
+      key: wazuh.manager.detector.enabled
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.detector.enabled
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.api.core.get
+      valuemap:
+        name: Wazuh yes/no
+    - uuid: 685efe4bafe643f19c9a88cf6cbbf580
+      name: 'Wazuh Manager: Vulnerability detector status'
+      type: DEPENDENT
+      key: wazuh.manager.detector.status
+      history: 31d
+      value_type: CHAR
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.detector.status
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.api.core.get
+      triggers:
+      - uuid: acbe681b48044e4abc6f31f76b32301d
+        expression: count(/Wazuh Manager by HTTP/wazuh.manager.detector.status,#3,"ne","ready")=3 and last(/Wazuh Manager
+          by HTTP/wazuh.manager.detector.enabled)=1
+        name: 'Wazuh Manager: Vulnerability detector is not ready'
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: availability
+        dependencies:
+        - name: 'Wazuh Manager: API is unavailable or not returning data'
+          expression: nodata(/Wazuh Manager by HTTP/wazuh.api.core.get,{$WAZUH.API.NODATA.TIME})=1
+    - uuid: efca1f5d89524141a0b082e3370ea0ef
+      name: 'Wazuh Manager: Vulnerability detector last successful update'
+      type: DEPENDENT
+      key: wazuh.manager.detector.updated
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.detector.updated
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.api.core.get
+      units: unixtime
+    - uuid: 9e45ac2e4ba24c38be6dcf801ab4e703
+      name: 'Wazuh Manager: Agent listener TLS metadata available'
+      type: DEPENDENT
+      key: wazuh.manager.remoted.tls.available
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.available
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.api.remoted.tls.get
+    - uuid: d962f4124f464ad58bc8bc3029604ee9
+      name: 'Wazuh Manager: Agent listener certificate expiry'
+      type: DEPENDENT
+      key: wazuh.manager.remoted.tls.expiry
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.expiry
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.api.remoted.tls.get
+      units: unixtime
+      triggers:
+      - uuid: 8611187370154099b735c3c16d6669a8
+        expression: last(/Wazuh Manager by HTTP/wazuh.manager.remoted.tls.expiry)-now()<{$WAZUH.API.REMOTED.TLS.EXPIRY.WARN}
+          and {$WAZUH.API.REMOTED.TLS.MONITOR}=1 and last(/Wazuh Manager by HTTP/wazuh.manager.remoted.tls.available)=1
+        name: 'Wazuh Manager: Agent listener Certificate expiry'
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: availability
+        dependencies:
+        - name: 'Wazuh Manager: API is unavailable or not returning data'
+          expression: nodata(/Wazuh Manager by HTTP/wazuh.api.core.get,{$WAZUH.API.NODATA.TIME})=1
+    - uuid: e160b756d3704b38b4127374a2b86244
+      name: 'Wazuh Manager: Agent listener CA chain valid'
+      type: DEPENDENT
+      key: wazuh.manager.remoted.tls.chain
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.chain_valid
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.api.remoted.tls.get
+      triggers:
+      - uuid: 75336106fc624c469fb2d2533b5dc15f
+        expression: last(/Wazuh Manager by HTTP/wazuh.manager.remoted.tls.chain)=0 and {$WAZUH.API.REMOTED.TLS.MONITOR}=1
+          and last(/Wazuh Manager by HTTP/wazuh.manager.remoted.tls.available)=1
+        name: 'Wazuh Manager: Agent listener CA chain is invalid'
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: availability
+        dependencies:
+        - name: 'Wazuh Manager: API is unavailable or not returning data'
+          expression: nodata(/Wazuh Manager by HTTP/wazuh.api.core.get,{$WAZUH.API.NODATA.TIME})=1
+    discovery_rules:
+    - uuid: 0fd376e2b7734f1ab5f12ef0486f6e42
+      name: Wazuh daemons discovery
+      type: DEPENDENT
+      key: wazuh.manager.daemons.discovery
+      delay: '0'
+      lifetime: 7d
+      description: Discovers Wazuh 4 daemons and Wazuh 5 readiness states.
+      master_item:
+        key: wazuh.api.core.get
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |
+          var d = JSON.parse(value).status.data.affected_items[0];
+          return JSON.stringify(Object.keys(d).map(function (k) {
+              return {'{#DAEMON}': k};
+          }));
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      filter:
+        evaltype: AND
+        conditions:
+        - macro: '{#DAEMON}'
+          value: '{$WAZUH.DAEMON.NAME.MATCHES}'
+          formulaid: A
+        - macro: '{#DAEMON}'
+          value: '{$WAZUH.DAEMON.NAME.NOT_MATCHES}'
+          operator: NOT_MATCHES_REGEX
+          formulaid: B
+      item_prototypes:
+      - uuid: 2f0f0ca2c39941a3987dc5e5c0a00de4
+        name: 'Wazuh Manager: Daemon [{#DAEMON}]: State'
+        type: DEPENDENT
+        key: wazuh.manager.daemon.state["{#DAEMON}"]
+        history: 31d
+        trends: '0'
+        value_type: UNSIGNED
+        description: Process state. Wazuh 5 also reports when the daemon runs but is not ready.
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.status.data.affected_items[0]['{#DAEMON}']
+        - type: JAVASCRIPT
+          parameters:
+          - |
+            var m = {'running': 0, 'stopped': 1, 'failed': 2, 'not_ready': 4};
+            var v = String(value).replace(/"/g, '');
+            return m.hasOwnProperty(v) ? m[v] : 3;
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1h
+        master_item:
+          key: wazuh.api.core.get
+        valuemap:
+          name: Wazuh daemon state
+        tags:
+        - tag: component
+          value: application
+        - tag: service
+          value: manager
+        - tag: daemon
+          value: '{#DAEMON}'
+        trigger_prototypes:
+        - uuid: 2f8c13687cb54f4880d596a0d4ad26d8
+          expression: last(/Wazuh Manager by HTTP/wazuh.manager.daemon.state["{#DAEMON}"])>0
+          name: 'Wazuh Manager: Daemon [{#DAEMON}]: Not running or not ready'
+          priority: HIGH
+          description: The daemon has stopped, failed or is not ready.
+          dependencies:
+          - name: 'Wazuh Manager: API is unavailable or not returning data'
+            expression: nodata(/Wazuh Manager by HTTP/wazuh.api.core.get,{$WAZUH.API.NODATA.TIME})=1
+          tags:
+          - tag: scope
+            value: availability
+    - uuid: 3d266fc38aec40599dcea56a663f210a
+      name: Wazuh agents discovery
+      type: DEPENDENT
+      key: wazuh.agents.discovery
+      delay: '0'
+      lifetime: 7d
+      description: Discovers the registered agents. The manager itself (agent 000) is excluded by default.
+      master_item:
+        key: wazuh.api.agents.get
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |
+          return JSON.stringify(JSON.parse(value).map(function (a) {
+              return {'{#AGENT.ID}': a.id, '{#AGENT.NAME}': a.name, '{#AGENT.IP}': a.ip};
+          }));
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      filter:
+        evaltype: AND
+        conditions:
+        - macro: '{#AGENT.NAME}'
+          value: '{$WAZUH.AGENT.NAME.MATCHES}'
+          formulaid: A
+        - macro: '{#AGENT.NAME}'
+          value: '{$WAZUH.AGENT.NAME.NOT_MATCHES}'
+          operator: NOT_MATCHES_REGEX
+          formulaid: B
+        - macro: '{#AGENT.ID}'
+          value: '{$WAZUH.AGENT.ID.NOT_MATCHES}'
+          operator: NOT_MATCHES_REGEX
+          formulaid: C
+      item_prototypes:
+      - uuid: 2d4aeff40adf4e34b5e28894274bd53f
+        name: 'Wazuh Manager: Agent [{#AGENT.NAME}]: Status'
+        type: DEPENDENT
+        key: wazuh.agent.status["{#AGENT.ID}"]
+        history: 31d
+        trends: '0'
+        value_type: UNSIGNED
+        description: 'Connection status of agent {#AGENT.NAME} ({#AGENT.IP}). Possible values: 0 - Active, 1 - Disconnected,
+          2 - Never connected, 3 - Pending, 4 - Unknown.'
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $[?(@.id=='{#AGENT.ID}')].st.first()
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1h
+        master_item:
+          key: wazuh.api.agents.get
+        valuemap:
+          name: Wazuh agent status
+        tags:
+        - tag: component
+          value: application
+        - tag: service
+          value: agents
+        - tag: agent
+          value: '{#AGENT.NAME}'
+        trigger_prototypes:
+        - uuid: d0739fa87db14badb74ebf19affb15ac
+          expression: last(/Wazuh Manager by HTTP/wazuh.agent.status["{#AGENT.ID}"])=1
+          name: 'Wazuh Manager: Agent [{#AGENT.NAME}]: Disconnected'
+          priority: WARNING
+          description: Agent {#AGENT.NAME} ({#AGENT.IP}) is disconnected. The manager marks an agent as disconnected only
+            after its own disconnection delay has elapsed.
+          dependencies:
+          - name: 'Wazuh Manager: API is unavailable or not returning data'
+            expression: nodata(/Wazuh Manager by HTTP/wazuh.api.core.get,{$WAZUH.API.NODATA.TIME})=1
+          tags:
+          - tag: scope
+            value: availability
+        - uuid: d08cde00c1664562b0e1733be81dcd78
+          expression: last(/Wazuh Manager by HTTP/wazuh.agent.status["{#AGENT.ID}"])=2
+          name: 'Wazuh Manager: Agent [{#AGENT.NAME}]: Never connected'
+          priority: INFO
+          description: Agent {#AGENT.NAME} ({#AGENT.IP}) is registered but has never connected.
+          manual_close: 'YES'
+          tags:
+          - tag: scope
+            value: notice
+      - uuid: 66da3bd2a3144fd3a18e1035dedcab01
+        name: 'Wazuh Manager: Agent [{#AGENT.NAME}]: Version'
+        type: DEPENDENT
+        key: wazuh.agent.version["{#AGENT.ID}"]
+        history: 31d
+        trends: '0'
+        value_type: CHAR
+        description: Wazuh agent version of {#AGENT.NAME}.
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $[?(@.id=='{#AGENT.ID}')].version.first()
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1d
+        master_item:
+          key: wazuh.api.agents.get
+        tags:
+        - tag: component
+          value: application
+        - tag: service
+          value: agents
+        - tag: agent
+          value: '{#AGENT.NAME}'
+      - uuid: daa79945e2cd41a19b0c4582f41959ab
+        name: 'Wazuh Manager: Agent [{#AGENT.NAME}]: Last keepalive'
+        type: DEPENDENT
+        key: wazuh.agent.keepalive["{#AGENT.ID}"]
+        history: 31d
+        value_type: UNSIGNED
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $[?(@.id=='{#AGENT.ID}')].keepalive.first()
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: wazuh.api.agents.get
+        units: unixtime
+    macros:
+    - macro: '{$WAZUH.API.PORT}'
+      value: '55000'
+      description: Wazuh API port.
+    - macro: '{$WAZUH.API.USER}'
+      value: zbx_monitor
+      description: Wazuh API user. Create a dedicated user with a read-only role.
+    - macro: '{$WAZUH.API.PASSWORD}'
+      type: SECRET_TEXT
+      description: Wazuh API user password.
+    - macro: '{$WAZUH.API.HTTP.PROXY}'
+      value: ''
+      description: HTTP proxy used to reach the Wazuh API, for example http://proxy.example.com:3128. Leave empty to connect
+        directly.
+    - macro: '{$WAZUH.API.INTERVAL}'
+      value: 1m
+      description: Collection interval for the core API data.
+    - macro: '{$WAZUH.API.AGENTS.INTERVAL}'
+      value: 2m
+      description: Collection interval for the agents list.
+    - macro: '{$WAZUH.API.VALIDATION.INTERVAL}'
+      value: 1h
+      description: Collection interval for the configuration validation.
+    - macro: '{$WAZUH.API.NODATA.TIME}'
+      value: 5m
+      description: No-data period before the API is considered unavailable.
+    - macro: '{$WAZUH.DAEMON.NAME.MATCHES}'
+      value: ^wazuh-(analysisd|remoted|db|execd|modulesd|syscheckd|logcollector|monitord|authd|apid)$
+      description: Filter of discovered daemons by name (regex). Optional daemons such as wazuh-integratord or wazuh-clusterd
+        are excluded by default.
+    - macro: '{$WAZUH.DAEMON.NAME.NOT_MATCHES}'
+      value: CHANGE_IF_NEEDED
+      description: Filter to exclude discovered daemons by name (regex).
+    - macro: '{$WAZUH.AGENT.NAME.MATCHES}'
+      value: .+
+      description: Filter of discovered agents by name (regex).
+    - macro: '{$WAZUH.AGENT.NAME.NOT_MATCHES}'
+      value: CHANGE_IF_NEEDED
+      description: Filter to exclude discovered agents by name (regex).
+    - macro: '{$WAZUH.AGENT.ID.NOT_MATCHES}'
+      value: ^000$
+      description: Filter to exclude discovered agents by id (regex). 000 is the manager itself.
+    - macro: '{$WAZUH.AGENTS.DISCONNECTED.MAX.WARN}'
+      value: '10'
+      description: Maximum number of disconnected agents before a warning is raised.
+    - macro: '{$WAZUH.API.HOST}'
+      value: ''
+      description: Optional API hostname matching the certificate. Empty uses the host interface address.
+    - macro: '{$WAZUH.API.NODE}'
+      value: ''
+      description: Node monitored by the Wazuh 5 manager checks. Empty selects the local API node.
+    - macro: '{$WAZUH.CLUSTER.ENABLED}'
+      value: auto
+      description: 'In Wazuh 5: 1 for an expected cluster, 0 for standalone, or auto to infer enabled while running.'
+    - macro: '{$WAZUH.CLUSTER.NODES.MIN}'
+      value: '1'
+      description: Expected minimum connected nodes when the cluster is enabled.
+    - macro: '{$WAZUH.API.STATS.INTERVAL}'
+      value: 2m
+      description: Polling interval for Wazuh 5 daemon statistics.
+    - macro: '{$WAZUH.API.REMOTED.TLS.INTERVAL}'
+      value: 15m
+      description: Polling interval for Wazuh 5 agent listener certificate metadata.
+    - macro: '{$WAZUH.API.REMOTED.TLS.MONITOR}'
+      value: '1'
+      description: 1 collects agent listener TLS health and expiry. 0 turns off these metrics.
+    - macro: '{$WAZUH.API.REMOTED.TLS.EXPIRY.WARN}'
+      value: 14d
+      description: Warn when the agent listener certificate expires within this time.
+    - macro: '{$WAZUH.ANALYSIS.QUEUE.MAX.WARN}'
+      value: '80'
+      description: Maximum sustained engine queue usage in percent.
+    tags:
+    - tag: class
+      value: application
+    - tag: target
+      value: wazuh
+    - tag: target
+      value: wazuh-manager
+    valuemaps:
+    - uuid: e6e920b7e2f94ccaa91c3826104d563d
+      name: Wazuh daemon state
+      mappings:
+      - value: '0'
+        newvalue: Running
+      - value: '1'
+        newvalue: Stopped
+      - value: '2'
+        newvalue: Failed
+      - value: '3'
+        newvalue: Unknown
+      - value: '4'
+        newvalue: Not ready
+    - uuid: f0dbe7e80e984bf5aa625a79ba04da12
+      name: Wazuh agent status
+      mappings:
+      - value: '0'
+        newvalue: Active
+      - value: '1'
+        newvalue: Disconnected
+      - value: '2'
+        newvalue: Never connected
+      - value: '3'
+        newvalue: Pending
+      - value: '4'
+        newvalue: Unknown
+    - uuid: 52011d9b142a40b095493e7014b46d13
+      name: Wazuh yes/no
+      mappings:
+      - value: '0'
+        newvalue: 'No'
+      - value: '1'
+        newvalue: 'Yes'
+    - uuid: c605c3ada8e042948dcb0a1be7d514ea
+      name: Wazuh configuration validation
+      mappings:
+      - value: '0'
+        newvalue: OK
+      - value: '1'
+        newvalue: KO
+    dashboards:
+    - uuid: 06f5ba893f17484db7540184bbebc59f
+      name: 'Wazuh Manager: overview'
+      pages:
+      - widgets:
+        - type: item
+          name: 'Agents: Active'
+          x: '0'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by HTTP
+              key: wazuh.agents.active
+        - type: item
+          name: 'Agents: Disconnected'
+          x: '18'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by HTTP
+              key: wazuh.agents.disconnected
+        - type: item
+          name: 'Agents: Never connected'
+          x: '36'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by HTTP
+              key: wazuh.agents.never_connected
+        - type: item
+          name: Wazuh version
+          x: '54'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by HTTP
+              key: wazuh.manager.version
+        - type: honeycomb
+          name: Manager daemons
+          x: '0'
+          y: '3'
+          width: '36'
+          height: '6'
+          fields:
+          - type: STRING
+            name: items.0
+            value: 'Wazuh Manager: Daemon [*]: State'
+          - type: STRING
+            name: thresholds.0.color
+            value: 00C48C
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: E45959
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '1'
+          - type: STRING
+            name: thresholds.2.color
+            value: 97AAB3
+          - type: STRING
+            name: thresholds.2.threshold
+            value: '3'
+        - type: honeycomb
+          name: Agents by connection state
+          x: '36'
+          y: '3'
+          width: '36'
+          height: '6'
+          fields:
+          - type: STRING
+            name: items.0
+            value: 'Wazuh Manager: Agent [*]: Status'
+          - type: STRING
+            name: thresholds.0.color
+            value: 00C48C
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: E45959
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '1'
+          - type: STRING
+            name: thresholds.2.color
+            value: 97AAB3
+          - type: STRING
+            name: thresholds.2.threshold
+            value: '2'
+          - type: STRING
+            name: thresholds.3.color
+            value: 7499FF
+          - type: STRING
+            name: thresholds.3.threshold
+            value: '3'
+          - type: STRING
+            name: thresholds.4.color
+            value: 97AAB3
+          - type: STRING
+            name: thresholds.4.threshold
+            value: '4'
+        - type: problemsbysv
+          name: Problems by severity
+          x: '0'
+          y: '9'
+          width: '24'
+          height: '6'
+        - type: problems
+          name: Current problems
+          x: '24'
+          y: '9'
+          width: '48'
+          height: '6'
+    - uuid: ee74535da0124603979abdf49aad42ac
+      name: 'Wazuh Manager: Wazuh 5 health'
+      pages:
+      - widgets:
+        - type: item
+          name: Node readiness
+          x: '0'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by HTTP
+              key: wazuh.manager.ready
+        - type: item
+          name: Connected cluster nodes
+          x: '18'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by HTTP
+              key: wazuh.cluster.nodes.connected
+        - type: item
+          name: Processed events per second
+          x: '36'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by HTTP
+              key: wazuh.manager.v5.events.rate
+        - type: item
+          name: Processing queue usage
+          x: '54'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by HTTP
+              key: wazuh.manager.v5.queue.used
+        - type: item
+          name: Dropped events per second
+          x: '0'
+          y: '3'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by HTTP
+              key: wazuh.manager.v5.events.dropped.rate
+        - type: item
+          name: Stateful requests p99
+          x: '18'
+          y: '3'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by HTTP
+              key: wazuh.manager.v5.remoted.stateful.p99
+        - type: item
+          name: Agent listener certificate expiry
+          x: '36'
+          y: '3'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by HTTP
+              key: wazuh.manager.remoted.tls.expiry
+        - type: item
+          name: Vulnerability detector
+          x: '54'
+          y: '3'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by HTTP
+              key: wazuh.manager.detector.status
+  - uuid: e5ebfd5ff96f42f4904b51b74b8d3636
+    template: Wazuh Indexer by HTTP
+    name: Wazuh Indexer by HTTP
+    description: Monitors Wazuh Indexer cluster and node health through the OpenSearch API with verified HTTPS.
+    groups:
+    - name: Templates/Applications
+    items:
+    - uuid: 79579925260f48a6a3471248c48f8ed4
+      name: 'Wazuh Indexer: Get cluster health'
+      type: SCRIPT
+      key: wazuh.indexer.cluster.health.get
+      delay: '{$WAZUH.INDEXER.INTERVAL}'
+      history: 1h
+      trends: '0'
+      value_type: TEXT
+      timeout: 15s
+      description: GET /_cluster/health on the Wazuh indexer.
+      tags:
+      - tag: component
+        value: raw
+      triggers:
+      - uuid: 3596b374fbef49ca8633cb1bf2ceb62e
+        expression: nodata(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.health.get,{$WAZUH.INDEXER.NODATA.TIME})=1
+        name: 'Wazuh Indexer: API is unavailable or not returning data'
+        priority: HIGH
+        description: No data received from the Wazuh indexer. Check the service, the port, the credentials and the TLS trust.
+        tags:
+        - tag: scope
+          value: availability
+      params: |
+        var path = '/_cluster/health';
+        var params = JSON.parse(value);
+        var host = params.indexer_host || params.interface_host;
+        if (!/^(?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])$/i.test(host)
+                || !/^\d+$/.test(params.port) || Number(params.port) < 1 || Number(params.port) > 65535) {
+            throw 'Set a valid Wazuh indexer hostname and port.';
+        }
+        if (!params.user || !params.password) {
+            throw 'Set the Wazuh indexer monitoring credentials.';
+        }
+        var client = new HttpRequest({SSLVerifyPeer: true, SSLVerifyHost: true});
+        client.setProxy(params.proxy || '');
+        client.setHttpAuth(HTTPAUTH_BASIC, params.user, params.password);
+        client.addHeader('Accept: application/json');
+        var body = client.get('https://' + host + ':' + params.port + path);
+        if (client.getStatus() !== 200) {
+            throw 'Wazuh indexer request failed (HTTP ' + client.getStatus() + ').';
+        }
+        var data = JSON.parse(body);
+        if (path.indexOf('/_nodes/stats/') === 0 && (!data.nodes || !data._nodes || data._nodes.failed !== 0)) {
+            throw 'Wazuh indexer node statistics did not cover all nodes.';
+        }
+        return JSON.stringify(data);
+      parameters:
+      - name: interface_host
+        value: '{HOST.CONN}'
+      - name: indexer_host
+        value: '{$WAZUH.INDEXER.HOST}'
+      - name: port
+        value: '{$WAZUH.INDEXER.PORT}'
+      - name: user
+        value: '{$WAZUH.INDEXER.USER}'
+      - name: password
+        value: '{$WAZUH.INDEXER.PASSWORD}'
+      - name: proxy
+        value: '{$WAZUH.INDEXER.HTTP.PROXY}'
+    - uuid: 88dfa89038194cecb7647808a1d534c5
+      name: 'Wazuh Indexer: Get nodes stats'
+      type: SCRIPT
+      key: wazuh.indexer.nodes.stats.get
+      delay: '{$WAZUH.INDEXER.INTERVAL}'
+      history: '0'
+      trends: '0'
+      value_type: TEXT
+      timeout: 15s
+      description: GET /_nodes/stats/jvm,fs,os on the Wazuh indexer, filtered to the fields used by this template.
+      tags:
+      - tag: component
+        value: raw
+      params: |
+        var path = '/_nodes/stats/jvm,fs,os,process,thread_pool,breaker?filter_path=_nodes.failed,nodes.*.name,nodes.*.jvm.mem.heap_used_percent,nodes.*.os.cpu.percent,nodes.*.fs.total.total_in_bytes,nodes.*.fs.total.available_in_bytes,nodes.*.process.open_file_descriptors,nodes.*.process.max_file_descriptors,nodes.*.thread_pool.write.queue,nodes.*.thread_pool.write.rejected,nodes.*.thread_pool.search.queue,nodes.*.thread_pool.search.rejected,nodes.*.breakers.parent.tripped';
+        var params = JSON.parse(value);
+        var host = params.indexer_host || params.interface_host;
+        if (!/^(?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])$/i.test(host)
+                || !/^\d+$/.test(params.port) || Number(params.port) < 1 || Number(params.port) > 65535) {
+            throw 'Set a valid Wazuh indexer hostname and port.';
+        }
+        if (!params.user || !params.password) {
+            throw 'Set the Wazuh indexer monitoring credentials.';
+        }
+        var client = new HttpRequest({SSLVerifyPeer: true, SSLVerifyHost: true});
+        client.setProxy(params.proxy || '');
+        client.setHttpAuth(HTTPAUTH_BASIC, params.user, params.password);
+        client.addHeader('Accept: application/json');
+        var body = client.get('https://' + host + ':' + params.port + path);
+        if (client.getStatus() !== 200) {
+            throw 'Wazuh indexer request failed (HTTP ' + client.getStatus() + ').';
+        }
+        var data = JSON.parse(body);
+        if (path.indexOf('/_nodes/stats/') === 0 && (!data.nodes || !data._nodes || data._nodes.failed !== 0)) {
+            throw 'Wazuh indexer node statistics did not cover all nodes.';
+        }
+        return JSON.stringify(data);
+      parameters:
+      - name: interface_host
+        value: '{HOST.CONN}'
+      - name: indexer_host
+        value: '{$WAZUH.INDEXER.HOST}'
+      - name: port
+        value: '{$WAZUH.INDEXER.PORT}'
+      - name: user
+        value: '{$WAZUH.INDEXER.USER}'
+      - name: password
+        value: '{$WAZUH.INDEXER.PASSWORD}'
+      - name: proxy
+        value: '{$WAZUH.INDEXER.HTTP.PROXY}'
+    - uuid: 3c2ddbbfa86b4896bbd3073ce44d0bfc
+      name: 'Wazuh Indexer: Cluster status'
+      type: DEPENDENT
+      key: wazuh.indexer.cluster.status
+      history: 31d
+      trends: '0'
+      value_type: UNSIGNED
+      description: 'Cluster health status. Possible values: 0 - Green, 1 - Yellow, 2 - Red, 3 - Unknown.'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.status
+      - type: JAVASCRIPT
+        parameters:
+        - |
+          var m = {'green': 0, 'yellow': 1, 'red': 2};
+          var v = String(value).replace(/"/g, '');
+          return m.hasOwnProperty(v) ? m[v] : 3;
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: wazuh.indexer.cluster.health.get
+      valuemap:
+        name: Wazuh indexer cluster status
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: indexer
+      triggers:
+      - uuid: 277db943d39c4103a0abce49a4610d7e
+        expression: last(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.status)=2
+        name: 'Wazuh Indexer: Cluster status is red'
+        priority: HIGH
+        description: 'At least one primary shard is not allocated: data may be unavailable.'
+        dependencies:
+        - name: 'Wazuh Indexer: API is unavailable or not returning data'
+          expression: nodata(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.health.get,{$WAZUH.INDEXER.NODATA.TIME})=1
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: 812438df716c45a697b9692ba883864d
+        expression: last(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.status)=1
+        name: 'Wazuh Indexer: Cluster status is yellow'
+        priority: WARNING
+        description: At least one replica shard is not allocated.
+        dependencies:
+        - name: 'Wazuh Indexer: API is unavailable or not returning data'
+          expression: nodata(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.health.get,{$WAZUH.INDEXER.NODATA.TIME})=1
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 389ef7ef019a414e9d2ca208e2248d99
+      name: 'Wazuh Indexer: Number of nodes'
+      type: DEPENDENT
+      key: wazuh.indexer.nodes
+      history: 31d
+      value_type: UNSIGNED
+      description: Number of nodes in the cluster.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.number_of_nodes
+      master_item:
+        key: wazuh.indexer.cluster.health.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: indexer
+      triggers:
+      - uuid: 62683b2963e94457b6608eb078ab8c6c
+        expression: change(/Wazuh Indexer by HTTP/wazuh.indexer.nodes)<0
+        name: 'Wazuh Indexer: Number of nodes has decreased'
+        priority: AVERAGE
+        description: A node left the indexer cluster.
+        manual_close: 'YES'
+        dependencies:
+        - name: 'Wazuh Indexer: API is unavailable or not returning data'
+          expression: nodata(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.health.get,{$WAZUH.INDEXER.NODATA.TIME})=1
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 28ddd398f162484e9480206304011e88
+      name: 'Wazuh Indexer: Active shards'
+      type: DEPENDENT
+      key: wazuh.indexer.shards.active
+      history: 31d
+      value_type: UNSIGNED
+      description: Number of active shards.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.active_shards
+      master_item:
+        key: wazuh.indexer.cluster.health.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: indexer
+    - uuid: a7b64e7753214007966a05d0e777bd7a
+      name: 'Wazuh Indexer: Unassigned shards'
+      type: DEPENDENT
+      key: wazuh.indexer.shards.unassigned
+      history: 31d
+      value_type: UNSIGNED
+      description: Number of unassigned shards.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.unassigned_shards
+      master_item:
+        key: wazuh.indexer.cluster.health.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: indexer
+      triggers:
+      - uuid: e1d90ee78815486dbf43a1b1f3c56480
+        expression: min(/Wazuh Indexer by HTTP/wazuh.indexer.shards.unassigned,{$WAZUH.INDEXER.UNASSIGNED.TIME})>0
+        name: 'Wazuh Indexer: Unassigned shards'
+        opdata: 'Unassigned shards: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: There have been unassigned shards for more than {$WAZUH.INDEXER.UNASSIGNED.TIME}.
+        dependencies:
+        - name: 'Wazuh Indexer: API is unavailable or not returning data'
+          expression: nodata(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.health.get,{$WAZUH.INDEXER.NODATA.TIME})=1
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: dff7ed2decb3455bacde4eb8757d62ac
+      name: 'Wazuh Indexer: Relocating shards'
+      type: DEPENDENT
+      key: wazuh.indexer.shards.relocating
+      history: 31d
+      value_type: UNSIGNED
+      description: Number of relocating shards.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.relocating_shards
+      master_item:
+        key: wazuh.indexer.cluster.health.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: indexer
+    - uuid: 9750b0fc98ae46c5a428ad1c5501001a
+      name: 'Wazuh Indexer: Initializing shards'
+      type: DEPENDENT
+      key: wazuh.indexer.shards.initializing
+      history: 31d
+      value_type: UNSIGNED
+      description: Number of initializing shards.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.initializing_shards
+      master_item:
+        key: wazuh.indexer.cluster.health.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: indexer
+    - uuid: afe2a7c3c84e4feb8768ed30ea9ffe51
+      name: 'Wazuh Indexer: Pending tasks'
+      type: DEPENDENT
+      key: wazuh.indexer.tasks.pending
+      history: 31d
+      value_type: UNSIGNED
+      description: Number of cluster-level pending tasks.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.number_of_pending_tasks
+      master_item:
+        key: wazuh.indexer.cluster.health.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: indexer
+    - uuid: 043ee02a76fc46488b10bb117c433ae1
+      name: 'Wazuh Indexer: Active shards, in %'
+      type: DEPENDENT
+      key: wazuh.indexer.shards.active_pct
+      history: 31d
+      value_type: FLOAT
+      units: '%'
+      description: Percentage of active shards.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.active_shards_percent_as_number
+      master_item:
+        key: wazuh.indexer.cluster.health.get
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: indexer
+    - uuid: 773c91584dc747ce80a320de0415a3ed
+      name: 'Wazuh Indexer: Data nodes'
+      type: DEPENDENT
+      key: wazuh.indexer.data_nodes
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.number_of_data_nodes
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.indexer.cluster.health.get
+    - uuid: 8b3bed36b54c4b8fa759d5c367a02b78
+      name: 'Wazuh Indexer: Active primary shards'
+      type: DEPENDENT
+      key: wazuh.indexer.shards.primary
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.active_primary_shards
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.indexer.cluster.health.get
+    - uuid: 73ad73fe7919439bb3944cd24c1dcb84
+      name: 'Wazuh Indexer: Delayed unassigned shards'
+      type: DEPENDENT
+      key: wazuh.indexer.shards.delayed
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.delayed_unassigned_shards
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.indexer.cluster.health.get
+    - uuid: 475cf198f0974fc297e06a56a68656f6
+      name: 'Wazuh Indexer: Maximum task queue wait'
+      type: DEPENDENT
+      key: wazuh.indexer.tasks.max_wait
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.task_max_waiting_in_queue_millis
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.indexer.cluster.health.get
+      units: ms
+    - uuid: 2ffb985e904848a4ba7facf6878c4f88
+      name: 'Wazuh Indexer: In-flight shard fetches'
+      type: DEPENDENT
+      key: wazuh.indexer.fetches.inflight
+      history: 31d
+      value_type: UNSIGNED
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.number_of_in_flight_fetch
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.indexer.cluster.health.get
+    discovery_rules:
+    - uuid: 82e735d3335543b095388feac1e6bd3c
+      name: Wazuh indexer nodes discovery
+      type: DEPENDENT
+      key: wazuh.indexer.nodes.discovery
+      delay: '0'
+      lifetime: 7d
+      description: Discovers the indexer nodes from GET /_nodes/stats.
+      master_item:
+        key: wazuh.indexer.nodes.stats.get
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |
+          var n = JSON.parse(value).nodes;
+          return JSON.stringify(Object.keys(n).map(function (k) {
+              return {'{#NODE.ID}': k, '{#NODE.NAME}': n[k].name};
+          }));
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      item_prototypes:
+      - uuid: 8da7fb46f4af4e038a36bbabf9297052
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: JVM heap used, in %'
+        type: DEPENDENT
+        key: wazuh.indexer.node.heap["{#NODE.ID}"]
+        history: 31d
+        value_type: FLOAT
+        units: '%'
+        description: Percentage of JVM heap in use on node {#NODE.NAME}.
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.nodes['{#NODE.ID}'].jvm.mem.heap_used_percent
+        master_item:
+          key: wazuh.indexer.nodes.stats.get
+        tags:
+        - tag: component
+          value: memory
+        - tag: service
+          value: indexer
+        - tag: node
+          value: '{#NODE.NAME}'
+        trigger_prototypes:
+        - uuid: 450e664c15ef454db66c27903f4cc36f
+          expression: min(/Wazuh Indexer by HTTP/wazuh.indexer.node.heap["{#NODE.ID}"],5m)>{$WAZUH.INDEXER.HEAP.MAX.CRIT}
+          name: 'Wazuh Indexer: Node [{#NODE.NAME}]: JVM heap usage is critical'
+          opdata: 'Heap used: {ITEM.LASTVALUE1}'
+          priority: HIGH
+          description: JVM heap usage has been above {$WAZUH.INDEXER.HEAP.MAX.CRIT}% for 5 minutes.
+          dependencies:
+          - name: 'Wazuh Indexer: API is unavailable or not returning data'
+            expression: nodata(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.health.get,{$WAZUH.INDEXER.NODATA.TIME})=1
+          tags:
+          - tag: scope
+            value: performance
+        - uuid: d9b635c0ba7b47898a60448502adb984
+          expression: min(/Wazuh Indexer by HTTP/wazuh.indexer.node.heap["{#NODE.ID}"],5m)>{$WAZUH.INDEXER.HEAP.MAX.WARN}
+          name: 'Wazuh Indexer: Node [{#NODE.NAME}]: JVM heap usage is high'
+          opdata: 'Heap used: {ITEM.LASTVALUE1}'
+          priority: WARNING
+          description: JVM heap usage has been above {$WAZUH.INDEXER.HEAP.MAX.WARN}% for 5 minutes.
+          dependencies:
+          - name: 'Wazuh Indexer: API is unavailable or not returning data'
+            expression: nodata(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.health.get,{$WAZUH.INDEXER.NODATA.TIME})=1
+          tags:
+          - tag: scope
+            value: performance
+      - uuid: 1c62af2f844e4121baec8967013534b7
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: CPU usage, in %'
+        type: DEPENDENT
+        key: wazuh.indexer.node.cpu["{#NODE.ID}"]
+        history: 31d
+        value_type: FLOAT
+        units: '%'
+        description: CPU usage reported by node {#NODE.NAME}.
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.nodes['{#NODE.ID}'].os.cpu.percent
+        master_item:
+          key: wazuh.indexer.nodes.stats.get
+        tags:
+        - tag: component
+          value: cpu
+        - tag: service
+          value: indexer
+        - tag: node
+          value: '{#NODE.NAME}'
+        trigger_prototypes:
+        - uuid: 35bd327e85384fd4b9fc30c58e3f90cd
+          expression: min(/Wazuh Indexer by HTTP/wazuh.indexer.node.cpu["{#NODE.ID}"],15m)>{$WAZUH.INDEXER.CPU.MAX.WARN}
+          name: 'Wazuh Indexer: Node [{#NODE.NAME}]: CPU usage is high'
+          opdata: 'CPU usage: {ITEM.LASTVALUE1}'
+          priority: WARNING
+          description: CPU usage has been above {$WAZUH.INDEXER.CPU.MAX.WARN}% for 15 minutes.
+          dependencies:
+          - name: 'Wazuh Indexer: API is unavailable or not returning data'
+            expression: nodata(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.health.get,{$WAZUH.INDEXER.NODATA.TIME})=1
+          tags:
+          - tag: scope
+            value: performance
+      - uuid: 8c8b965fdd3b4eb8ae0cb9ec691a488c
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Disk total space'
+        type: DEPENDENT
+        key: wazuh.indexer.node.fs.total["{#NODE.ID}"]
+        history: 31d
+        value_type: UNSIGNED
+        units: B
+        description: Total size of the data filesystem of node {#NODE.NAME}.
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.nodes['{#NODE.ID}'].fs.total.total_in_bytes
+        master_item:
+          key: wazuh.indexer.nodes.stats.get
+        tags:
+        - tag: component
+          value: storage
+        - tag: service
+          value: indexer
+        - tag: node
+          value: '{#NODE.NAME}'
+      - uuid: 7cbfe0f1bd1a4c2ba243d8dfd0092a7b
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Disk available space'
+        type: DEPENDENT
+        key: wazuh.indexer.node.fs.available["{#NODE.ID}"]
+        history: 31d
+        value_type: UNSIGNED
+        units: B
+        description: Available space on the data filesystem of node {#NODE.NAME}.
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.nodes['{#NODE.ID}'].fs.total.available_in_bytes
+        master_item:
+          key: wazuh.indexer.nodes.stats.get
+        tags:
+        - tag: component
+          value: storage
+        - tag: service
+          value: indexer
+        - tag: node
+          value: '{#NODE.NAME}'
+      - uuid: 2983bfb8eed84621bae91fc2a60cc91a
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Disk free space, in %'
+        type: CALCULATED
+        key: wazuh.indexer.node.fs.free_pct["{#NODE.ID}"]
+        delay: '{$WAZUH.INDEXER.INTERVAL}'
+        history: 31d
+        value_type: FLOAT
+        units: '%'
+        params: |-
+          100 * last(//wazuh.indexer.node.fs.available["{#NODE.ID}"])
+              / last(//wazuh.indexer.node.fs.total["{#NODE.ID}"])
+        description: Free space on the data filesystem of node {#NODE.NAME}.
+        tags:
+        - tag: component
+          value: storage
+        - tag: service
+          value: indexer
+        - tag: node
+          value: '{#NODE.NAME}'
+        trigger_prototypes:
+        - uuid: 0c259cbc6e534f50a221f34aac2afdf0
+          expression: last(/Wazuh Indexer by HTTP/wazuh.indexer.node.fs.free_pct["{#NODE.ID}"])<{$WAZUH.INDEXER.DISK.FREE.MIN.CRIT}
+          name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Free disk space is critical'
+          opdata: 'Free space: {ITEM.LASTVALUE1}'
+          priority: HIGH
+          description: 'Free space is below {$WAZUH.INDEXER.DISK.FREE.MIN.CRIT}%. OpenSearch high disk watermark is 10% free
+            by default: shards are moved away.'
+          dependencies:
+          - name: 'Wazuh Indexer: API is unavailable or not returning data'
+            expression: nodata(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.health.get,{$WAZUH.INDEXER.NODATA.TIME})=1
+          tags:
+          - tag: scope
+            value: capacity
+        - uuid: 4e14806bcb5e4d31b82191b4f8eefa9c
+          expression: last(/Wazuh Indexer by HTTP/wazuh.indexer.node.fs.free_pct["{#NODE.ID}"])<{$WAZUH.INDEXER.DISK.FREE.MIN.WARN}
+          name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Free disk space is low'
+          opdata: 'Free space: {ITEM.LASTVALUE1}'
+          priority: WARNING
+          description: 'Free space is below {$WAZUH.INDEXER.DISK.FREE.MIN.WARN}%. OpenSearch low disk watermark is 15% free
+            by default: no new shards are allocated.'
+          dependencies:
+          - name: 'Wazuh Indexer: API is unavailable or not returning data'
+            expression: nodata(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.health.get,{$WAZUH.INDEXER.NODATA.TIME})=1
+          tags:
+          - tag: scope
+            value: capacity
+      - uuid: 9c34e57ae715401bb941dfac58c3c089
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Open file descriptors'
+        type: DEPENDENT
+        key: wazuh.indexer.node.files.open["{#NODE.ID}"]
+        history: 31d
+        value_type: UNSIGNED
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.nodes['{#NODE.ID}'].process.open_file_descriptors
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: wazuh.indexer.nodes.stats.get
+      - uuid: 3eeafdbde32c4acba4ce6ba5fe3101a3
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: File descriptor limit'
+        type: DEPENDENT
+        key: wazuh.indexer.node.files.max["{#NODE.ID}"]
+        history: 31d
+        value_type: UNSIGNED
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.nodes['{#NODE.ID}'].process.max_file_descriptors
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: wazuh.indexer.nodes.stats.get
+      - uuid: dfe4b9c457164639a79f8a888a679e3a
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Write task queue'
+        type: DEPENDENT
+        key: wazuh.indexer.node.write.queue["{#NODE.ID}"]
+        history: 31d
+        value_type: UNSIGNED
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.nodes['{#NODE.ID}'].thread_pool.write.queue
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: wazuh.indexer.nodes.stats.get
+      - uuid: 8309be29bd3846aea518588841fb6154
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Write requests rejected per second'
+        type: DEPENDENT
+        key: wazuh.indexer.node.write.rejected.rate["{#NODE.ID}"]
+        history: 31d
+        value_type: FLOAT
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.nodes['{#NODE.ID}'].thread_pool.write.rejected
+          error_handler: DISCARD_VALUE
+        - type: CHANGE_PER_SECOND
+        master_item:
+          key: wazuh.indexer.nodes.stats.get
+        trigger_prototypes:
+        - uuid: 23ab2afc30ff4659aa46ded25310f077
+          expression: min(/Wazuh Indexer by HTTP/wazuh.indexer.node.write.rejected.rate["{#NODE.ID}"],#3)>0
+          name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Write requests rejected per second'
+          priority: WARNING
+          tags:
+          - tag: scope
+            value: availability
+          dependencies:
+          - name: 'Wazuh Indexer: API is unavailable or not returning data'
+            expression: nodata(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.health.get,{$WAZUH.INDEXER.NODATA.TIME})=1
+      - uuid: c74d5f19af18428dbc3688260c20d0d8
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Search task queue'
+        type: DEPENDENT
+        key: wazuh.indexer.node.search.queue["{#NODE.ID}"]
+        history: 31d
+        value_type: UNSIGNED
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.nodes['{#NODE.ID}'].thread_pool.search.queue
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: wazuh.indexer.nodes.stats.get
+      - uuid: ef333a2dad744d288ddc91991ccab8b5
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Search requests rejected per second'
+        type: DEPENDENT
+        key: wazuh.indexer.node.search.rejected.rate["{#NODE.ID}"]
+        history: 31d
+        value_type: FLOAT
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.nodes['{#NODE.ID}'].thread_pool.search.rejected
+          error_handler: DISCARD_VALUE
+        - type: CHANGE_PER_SECOND
+        master_item:
+          key: wazuh.indexer.nodes.stats.get
+        trigger_prototypes:
+        - uuid: 6511c5b6d6304c299e420c9778e2d75c
+          expression: min(/Wazuh Indexer by HTTP/wazuh.indexer.node.search.rejected.rate["{#NODE.ID}"],#3)>0
+          name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Search requests rejected per second'
+          priority: WARNING
+          tags:
+          - tag: scope
+            value: availability
+          dependencies:
+          - name: 'Wazuh Indexer: API is unavailable or not returning data'
+            expression: nodata(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.health.get,{$WAZUH.INDEXER.NODATA.TIME})=1
+      - uuid: 298dd402c92e479f8762d14955d05bc8
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Parent circuit breaker trips per second'
+        type: DEPENDENT
+        key: wazuh.indexer.node.breaker.parent.rate["{#NODE.ID}"]
+        history: 31d
+        value_type: FLOAT
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.nodes['{#NODE.ID}'].breakers.parent.tripped
+          error_handler: DISCARD_VALUE
+        - type: CHANGE_PER_SECOND
+        master_item:
+          key: wazuh.indexer.nodes.stats.get
+        trigger_prototypes:
+        - uuid: 9c6dec9c2e414372a9ee3adb19ce0313
+          expression: min(/Wazuh Indexer by HTTP/wazuh.indexer.node.breaker.parent.rate["{#NODE.ID}"],#3)>0
+          name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Parent circuit breaker trips per second'
+          priority: WARNING
+          tags:
+          - tag: scope
+            value: availability
+          dependencies:
+          - name: 'Wazuh Indexer: API is unavailable or not returning data'
+            expression: nodata(/Wazuh Indexer by HTTP/wazuh.indexer.cluster.health.get,{$WAZUH.INDEXER.NODATA.TIME})=1
+      graph_prototypes:
+      - uuid: bff5718cbf0440519147dd41a8171089
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: JVM heap used, in %'
+        graph_items:
+        - sortorder: '0'
+          color: FFA059
+          item:
+            host: Wazuh Indexer by HTTP
+            key: wazuh.indexer.node.heap["{#NODE.ID}"]
+      - uuid: c4ac12ee621f4848b55195511cb6f0e7
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: CPU usage, in %'
+        graph_items:
+        - sortorder: '0'
+          color: 7499FF
+          item:
+            host: Wazuh Indexer by HTTP
+            key: wazuh.indexer.node.cpu["{#NODE.ID}"]
+      - uuid: b0392a1bc74c41abb63120f5c2ac7f7d
+        name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Disk free space, in %'
+        graph_items:
+        - sortorder: '0'
+          color: 00C48C
+          item:
+            host: Wazuh Indexer by HTTP
+            key: wazuh.indexer.node.fs.free_pct["{#NODE.ID}"]
+    macros:
+    - macro: '{$WAZUH.INDEXER.PORT}'
+      value: '9200'
+      description: Wazuh indexer port.
+    - macro: '{$WAZUH.INDEXER.USER}'
+      value: zbx_monitor
+      description: Indexer user (basic authentication). Create a dedicated read-only user.
+    - macro: '{$WAZUH.INDEXER.PASSWORD}'
+      type: SECRET_TEXT
+      description: Indexer user password.
+    - macro: '{$WAZUH.INDEXER.HTTP.PROXY}'
+      value: ''
+      description: HTTP proxy used to reach the Wazuh indexer, for example http://proxy.example.com:3128. Leave empty to connect
+        directly.
+    - macro: '{$WAZUH.INDEXER.INTERVAL}'
+      value: 1m
+      description: Collection interval.
+    - macro: '{$WAZUH.INDEXER.NODATA.TIME}'
+      value: 5m
+      description: No-data period before the indexer is considered unavailable.
+    - macro: '{$WAZUH.INDEXER.UNASSIGNED.TIME}'
+      value: 15m
+      description: Time unassigned shards must persist before the problem is raised.
+    - macro: '{$WAZUH.INDEXER.HEAP.MAX.WARN}'
+      value: '85'
+      description: JVM heap usage warning threshold, %.
+    - macro: '{$WAZUH.INDEXER.HEAP.MAX.CRIT}'
+      value: '95'
+      description: JVM heap usage critical threshold, %.
+    - macro: '{$WAZUH.INDEXER.CPU.MAX.WARN}'
+      value: '90'
+      description: CPU usage warning threshold, %.
+    - macro: '{$WAZUH.INDEXER.DISK.FREE.MIN.WARN}'
+      value: '15'
+      description: Free disk space warning threshold, %.
+    - macro: '{$WAZUH.INDEXER.DISK.FREE.MIN.CRIT}'
+      value: '10'
+      description: Free disk space critical threshold, %.
+    - macro: '{$WAZUH.INDEXER.HOST}'
+      value: ''
+      description: Optional indexer hostname matching the certificate. Empty uses the host interface address.
+    tags:
+    - tag: class
+      value: application
+    - tag: target
+      value: wazuh
+    - tag: target
+      value: wazuh-indexer
+    valuemaps:
+    - uuid: f44af8451d52484fa9977c89c0efa3ce
+      name: Wazuh indexer cluster status
+      mappings:
+      - value: '0'
+        newvalue: Green
+      - value: '1'
+        newvalue: Yellow
+      - value: '2'
+        newvalue: Red
+      - value: '3'
+        newvalue: Unknown
+    dashboards:
+    - uuid: 021c96dda0354707adf4e973ba151ec9
+      name: 'Wazuh Indexer: overview'
+      pages:
+      - widgets:
+        - type: item
+          name: Cluster status
+          x: '0'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Indexer by HTTP
+              key: wazuh.indexer.cluster.status
+        - type: item
+          name: Number of nodes
+          x: '18'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Indexer by HTTP
+              key: wazuh.indexer.nodes
+        - type: item
+          name: Unassigned shards
+          x: '36'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Indexer by HTTP
+              key: wazuh.indexer.shards.unassigned
+        - type: item
+          name: Pending tasks
+          x: '54'
+          y: '0'
+          width: '18'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Indexer by HTTP
+              key: wazuh.indexer.tasks.pending
+        - type: gauge
+          name: Active shards, in %
+          x: '0'
+          y: '3'
+          width: '18'
+          height: '6'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Indexer by HTTP
+              key: wazuh.indexer.shards.active_pct
+          - type: STRING
+            name: min
+            value: '0'
+          - type: STRING
+            name: max
+            value: '100'
+        - type: graphprototype
+          name: JVM heap used, in %
+          x: '18'
+          y: '3'
+          width: '27'
+          height: '6'
+          fields:
+          - type: INTEGER
+            name: columns
+            value: '1'
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Wazuh Indexer by HTTP
+              name: 'Wazuh Indexer: Node [{#NODE.NAME}]: JVM heap used, in %'
+          - type: STRING
+            name: reference
+            value: CTZCK
+        - type: graphprototype
+          name: CPU usage, in %
+          x: '45'
+          y: '3'
+          width: '27'
+          height: '6'
+          fields:
+          - type: INTEGER
+            name: columns
+            value: '1'
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Wazuh Indexer by HTTP
+              name: 'Wazuh Indexer: Node [{#NODE.NAME}]: CPU usage, in %'
+          - type: STRING
+            name: reference
+            value: PBHVY
+        - type: graphprototype
+          name: Disk free space, in %
+          x: '0'
+          y: '9'
+          width: '36'
+          height: '6'
+          fields:
+          - type: INTEGER
+            name: columns
+            value: '1'
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Wazuh Indexer by HTTP
+              name: 'Wazuh Indexer: Node [{#NODE.NAME}]: Disk free space, in %'
+          - type: STRING
+            name: reference
+            value: QKXFA
+        - type: graph
+          name: Shards
+          x: '36'
+          y: '9'
+          width: '36'
+          height: '6'
+          fields:
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: Wazuh Indexer by HTTP
+              name: 'Wazuh Indexer: Shards'
+          - type: STRING
+            name: reference
+            value: MKKHU
+        - type: problemsbysv
+          name: Problems by severity
+          x: '0'
+          y: '15'
+          width: '24'
+          height: '6'
+        - type: problems
+          name: Current problems
+          x: '24'
+          y: '15'
+          width: '48'
+          height: '6'
+  - uuid: a757c04e27b1480a924bda4ff0fd3fce
+    template: Wazuh Dashboard by HTTP
+    name: Wazuh Dashboard by HTTP
+    description: Checks the HTTPS login page and the Dashboard status API. The collector must trust the CA and use a matching
+      hostname.
+    groups:
+    - name: Templates/Applications
+    items:
+    - uuid: 792a8cb5e8334c218e2628dbd1c830f0
+      name: 'Wazuh Dashboard: HTTP status code'
+      type: HTTP_AGENT
+      key: wazuh.dashboard.http.status
+      delay: '{$WAZUH.DASHBOARD.INTERVAL}'
+      history: 31d
+      value_type: UNSIGNED
+      timeout: 15s
+      url: https://{HOST.CONN}:{$WAZUH.DASHBOARD.PORT}{$WAZUH.DASHBOARD.PATH}
+      http_proxy: '{$WAZUH.DASHBOARD.HTTP.PROXY}'
+      verify_peer: 'YES'
+      verify_host: 'YES'
+      retrieve_mode: BOTH
+      follow_redirects: 'NO'
+      status_codes: 100-599
+      description: HTTP status code returned by the Wazuh dashboard login page.
+      preprocessing:
+      - type: REGEX
+        parameters:
+        - ^HTTP/\S+\s+(\d{3})
+        - \1
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: dashboard
+      triggers:
+      - uuid: 36002c2f110743a09e29199f48295783
+        expression: nodata(/Wazuh Dashboard by HTTP/wazuh.dashboard.http.status,{$WAZUH.DASHBOARD.NODATA.TIME})=1
+        name: 'Wazuh Dashboard: Unavailable'
+        priority: HIGH
+        description: No response from the dashboard (connection refused, timeout or TLS error). See the item error message.
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: 7c8bc33b5b2249528896b64c2302f1cf
+        expression: min(/Wazuh Dashboard by HTTP/wazuh.dashboard.http.status,#3)>=400
+        name: 'Wazuh Dashboard: Unexpected HTTP status code'
+        opdata: 'HTTP status: {ITEM.LASTVALUE1}'
+        priority: HIGH
+        description: The dashboard returned an HTTP error for three consecutive checks.
+        dependencies:
+        - name: 'Wazuh Dashboard: Unavailable'
+          expression: nodata(/Wazuh Dashboard by HTTP/wazuh.dashboard.http.status,{$WAZUH.DASHBOARD.NODATA.TIME})=1
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 74884f095b2d4e848fd4e0f17fde0592
+      name: 'Wazuh Dashboard: Get service status'
+      type: HTTP_AGENT
+      key: wazuh.dashboard.api.status.get
+      delay: '{$WAZUH.DASHBOARD.INTERVAL}'
+      value_type: TEXT
+      history: '0'
+      trends: '0'
+      timeout: 15s
+      url: https://{HOST.CONN}:{$WAZUH.DASHBOARD.PORT}{$WAZUH.DASHBOARD.STATUS.PATH}
+      http_proxy: '{$WAZUH.DASHBOARD.HTTP.PROXY}'
+      verify_peer: 'YES'
+      verify_host: 'YES'
+      status_codes: '200'
+      follow_redirects: 'NO'
+      headers:
+      - name: Accept
+        value: application/json
+    - uuid: 857d67e7f6094c7a958be797b635afdb
+      name: 'Wazuh Dashboard: Overall service state'
+      type: DEPENDENT
+      key: wazuh.dashboard.api.state
+      history: 31d
+      value_type: CHAR
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.status.overall
+        error_handler: DISCARD_VALUE
+      - type: JAVASCRIPT
+        parameters:
+        - |
+          var status = JSON.parse(value);
+          var state = status.level || status.state;
+          if (typeof state !== "string") { throw "Dashboard did not report its overall state."; }
+          return state.toLowerCase();
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: wazuh.dashboard.api.status.get
+      triggers:
+      - uuid: dbbef0ba1f1e43a6b09e6612a7610c15
+        expression: count(/Wazuh Dashboard by HTTP/wazuh.dashboard.api.state,#3,"regexp","^(yellow|red|degraded|unavailable|critical)$")=3
+        name: 'Wazuh Dashboard: Service is unavailable or degraded'
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: availability
+        dependencies:
+        - name: 'Wazuh Dashboard: Unavailable'
+          expression: nodata(/Wazuh Dashboard by HTTP/wazuh.dashboard.http.status,{$WAZUH.DASHBOARD.NODATA.TIME})=1
+    macros:
+    - macro: '{$WAZUH.DASHBOARD.PORT}'
+      value: '443'
+      description: Wazuh dashboard port.
+    - macro: '{$WAZUH.DASHBOARD.PATH}'
+      value: /app/login
+      description: Path used for the availability check (must be reachable without authentication).
+    - macro: '{$WAZUH.DASHBOARD.HTTP.PROXY}'
+      value: ''
+      description: HTTP proxy used to reach the Wazuh dashboard, for example http://proxy.example.com:3128. Leave empty to
+        connect directly.
+    - macro: '{$WAZUH.DASHBOARD.INTERVAL}'
+      value: 1m
+      description: Collection interval.
+    - macro: '{$WAZUH.DASHBOARD.NODATA.TIME}'
+      value: 5m
+      description: No-data period before the dashboard is considered unavailable.
+    - macro: '{$WAZUH.DASHBOARD.STATUS.PATH}'
+      value: /api/status
+      description: Dashboard status endpoint, including any base path.
+    tags:
+    - tag: class
+      value: application
+    - tag: target
+      value: wazuh
+    - tag: target
+      value: wazuh-dashboard
+    dashboards:
+    - uuid: dbb9f8e33ce54681ac56382936feb3a0
+      name: 'Wazuh Dashboard: overview'
+      pages:
+      - widgets:
+        - type: item
+          name: HTTP status code
+          x: '0'
+          y: '0'
+          width: '24'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Dashboard by HTTP
+              key: wazuh.dashboard.http.status
+        - type: problemsbysv
+          name: Problems by severity
+          x: '24'
+          y: '0'
+          width: '48'
+          height: '3'
+        - type: problems
+          name: Current problems
+          x: '0'
+          y: '3'
+          width: '72'
+          height: '6'
+  - uuid: 10549a618e904eccbcc8d276b57126f2
+    template: Wazuh Manager by Zabbix agent
+    name: Wazuh Manager by Zabbix agent
+    description: Optional local Wazuh 4.x checks. Use Wazuh 5 Manager by Zabbix agent for Wazuh 5.
+    groups:
+    - name: Templates/Applications
+    items:
+    - uuid: 666450d207b8408790fdd879f9c6892e
+      name: 'Wazuh Manager: analysisd process count'
+      type: ZABBIX_PASSIVE
+      key: proc.num[wazuh-analysisd]
+      delay: 1m
+      history: 31d
+      value_type: UNSIGNED
+      description: Number of running wazuh-analysisd processes (event analysis engine). Independent of the Wazuh API.
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: manager
+      triggers:
+      - uuid: 2af62ac457704544b74446b56d18691f
+        expression: last(/Wazuh Manager by Zabbix agent/proc.num[wazuh-analysisd])=0
+        name: 'Wazuh Manager: wazuh-analysisd is not running'
+        priority: HIGH
+        description: 'The event analysis engine has stopped: security events are no longer processed. Restart the wazuh-manager
+          service and investigate the cause in ossec.log.'
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 3a960d660975424e9e91bdc7f1e1abb0
+      name: 'Wazuh Manager: remoted process count'
+      type: ZABBIX_PASSIVE
+      key: proc.num[wazuh-remoted]
+      delay: 1m
+      history: 31d
+      value_type: UNSIGNED
+      description: Number of running wazuh-remoted processes (agent communication daemon).
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: manager
+      triggers:
+      - uuid: 9ad890a25e7a41a0bebf770467be4b2a
+        expression: last(/Wazuh Manager by Zabbix agent/proc.num[wazuh-remoted])=0
+        name: 'Wazuh Manager: wazuh-remoted is not running'
+        priority: HIGH
+        description: The daemon receiving events from agents has stopped.
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: b17692a84fb64e58a9687d626fcbbddb
+      name: 'Wazuh Manager: Filebeat process count'
+      type: ZABBIX_PASSIVE
+      key: proc.num[{$WAZUH.FILEBEAT.PROCESS}]
+      delay: 1m
+      history: 31d
+      value_type: UNSIGNED
+      description: Number of running Filebeat processes, which forward alerts to the Wazuh indexer.
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: manager
+      triggers:
+      - uuid: 0acb96d542f64695a0892ac5483d6e81
+        expression: last(/Wazuh Manager by Zabbix agent/proc.num[{$WAZUH.FILEBEAT.PROCESS}])=0
+        name: 'Wazuh Manager: Filebeat is not running'
+        priority: HIGH
+        description: 'Filebeat has stopped: alerts are no longer reaching the Wazuh indexer.'
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: c843bd34d28f48639fd1184623fafed2
+      name: 'Wazuh Manager: alerts.json last modification time'
+      type: ZABBIX_PASSIVE
+      key: vfs.file.time[{$WAZUH.ALERTS.LOG.PATH},modify]
+      delay: 1m
+      history: 31d
+      value_type: UNSIGNED
+      units: unixtime
+      description: Unix timestamp of the last write to alerts.json. It stops advancing when the detection pipeline stalls.
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: manager
+      triggers:
+      - uuid: 4477cf3375c145fd9df0a01ebe7ac15e
+        expression: |-
+          (now() - last(/Wazuh Manager by Zabbix agent/vfs.file.time[{$WAZUH.ALERTS.LOG.PATH},modify]))>{$WAZUH.ALERTS.AGE.MAX}
+          and last(/Wazuh Manager by Zabbix agent/proc.num[wazuh-analysisd])>0
+        name: 'Wazuh Manager: No alerts generated for {$WAZUH.ALERTS.AGE.MAX}'
+        priority: HIGH
+        description: 'alerts.json has not been updated although wazuh-analysisd is running: the detection pipeline may be
+          stalled. Check disk space, permissions and ossec.log. Raise {$WAZUH.ALERTS.AGE.MAX} on quiet installations.'
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: 63231e3ffe1f44219d26ffc0372a1d3d
+        expression: nodata(/Wazuh Manager by Zabbix agent/vfs.file.time[{$WAZUH.ALERTS.LOG.PATH},modify],10m)=1
+        name: 'Wazuh Manager: alerts.json cannot be read'
+        priority: AVERAGE
+        description: 'No value for the alerts.json modification time: the file is missing or not readable by the zabbix user
+          (is it a member of the wazuh group?). See the item error message.'
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: b717721015db4adbbc659c935230f1f3
+      name: 'Wazuh Manager: ERROR and CRITICAL entries in ossec.log'
+      type: ZABBIX_ACTIVE
+      key: log[{$WAZUH.OSSEC.LOG.PATH},"{$WAZUH.OSSEC.LOG.ERROR.REGEX}",,,skip]
+      delay: 1s
+      history: 31d
+      trends: '0'
+      value_type: LOG
+      description: Lines of ossec.log matching {$WAZUH.OSSEC.LOG.ERROR.REGEX}. Requires an active agent (ServerActive).
+      tags:
+      - tag: component
+        value: application
+      - tag: service
+        value: manager
+      triggers:
+      - uuid: 0298eac628fa4a9a81888ccc86c57f21
+        expression: count(/Wazuh Manager by Zabbix agent/log[{$WAZUH.OSSEC.LOG.PATH},"{$WAZUH.OSSEC.LOG.ERROR.REGEX}",,,skip],5m)>0
+        name: 'Wazuh Manager: ERROR or CRITICAL entries detected in ossec.log'
+        priority: WARNING
+        description: ERROR or CRITICAL messages appeared in ossec.log during the last 5 minutes. Review the latest values
+          of the item.
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: notice
+    macros:
+    - macro: '{$WAZUH.ALERTS.LOG.PATH}'
+      value: /var/ossec/logs/alerts/alerts.json
+      description: Path of the Wazuh alerts file.
+    - macro: '{$WAZUH.ALERTS.AGE.MAX}'
+      value: 30m
+      description: Maximum time without a write to alerts.json before the pipeline is considered stalled. Lower it on busy
+        installations with many agents; raise it on quiet labs.
+    - macro: '{$WAZUH.OSSEC.LOG.PATH}'
+      value: /var/ossec/logs/ossec.log
+      description: Path of the Wazuh manager log.
+    - macro: '{$WAZUH.OSSEC.LOG.ERROR.REGEX}'
+      value: ': (ERROR|CRITICAL):'
+      description: Regular expression of the ossec.log lines to collect.
+    - macro: '{$WAZUH.FILEBEAT.PROCESS}'
+      value: filebeat
+      description: Name of the process forwarding alerts to the indexer.
+    tags:
+    - tag: class
+      value: application
+    - tag: target
+      value: wazuh
+    - tag: target
+      value: wazuh-manager
+    dashboards:
+    - uuid: 1ee111644b0d4b0b8896b8741d283f3b
+      name: 'Wazuh Manager (agent): overview'
+      pages:
+      - widgets:
+        - type: item
+          name: analysisd process count
+          x: '0'
+          y: '0'
+          width: '24'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by Zabbix agent
+              key: proc.num[wazuh-analysisd]
+        - type: item
+          name: remoted process count
+          x: '24'
+          y: '0'
+          width: '24'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by Zabbix agent
+              key: proc.num[wazuh-remoted]
+        - type: item
+          name: Filebeat process count
+          x: '48'
+          y: '0'
+          width: '24'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by Zabbix agent
+              key: proc.num[{$WAZUH.FILEBEAT.PROCESS}]
+        - type: item
+          name: alerts.json last modification
+          x: '0'
+          y: '3'
+          width: '24'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Wazuh Manager by Zabbix agent
+              key: vfs.file.time[{$WAZUH.ALERTS.LOG.PATH},modify]
+        - type: graph
+          name: Wazuh processes
+          x: '24'
+          y: '3'
+          width: '48'
+          height: '5'
+          fields:
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: Wazuh Manager by Zabbix agent
+              name: 'Wazuh Manager: Processes'
+          - type: STRING
+            name: reference
+            value: WOLXC
+        - type: problemsbysv
+          name: Problems by severity
+          x: '0'
+          y: '8'
+          width: '24'
+          height: '6'
+        - type: problems
+          name: Current problems
+          x: '24'
+          y: '8'
+          width: '48'
+          height: '6'
+  - uuid: 80cd617a7b804dcbaf2b5fdd97084f3e
+    template: Wazuh 5 Manager by Zabbix agent
+    name: Wazuh 5 Manager by Zabbix agent
+    description: Optional active Linux agent checks for the Wazuh 5 manager. Install on the manager node with access to the
+      Wazuh process namespace and manager log. API engine metrics are collected by Wazuh Manager by HTTP.
+    groups:
+    - name: Templates/Applications
+    tags:
+    - tag: class
+      value: application
+    - tag: target
+      value: wazuh
+    - tag: target
+      value: wazuh-manager
+    items:
+    - uuid: 9bed9c4ea45a4f07bcf6466f99d41f5d
+      name: 'Wazuh 5 Manager: analysisd processes'
+      type: ZABBIX_ACTIVE
+      key: proc.num[,,,"(^|/)wazuh-manager-analysisd([[:space:]]|$)"]
+      delay: 1m
+      history: 31d
+      value_type: UNSIGNED
+      triggers:
+      - uuid: 53eeafddd25d42b38cb273ef67ec1f7c
+        expression: max(/Wazuh 5 Manager by Zabbix agent/proc.num[,,,"(^|/)wazuh-manager-analysisd([[:space:]]|$)"],#3)=0
+        name: 'Wazuh 5 Manager: analysisd is not running'
+        priority: HIGH
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 84dfa24176134fe387c53e461d0234e7
+      name: 'Wazuh 5 Manager: remoted processes'
+      type: ZABBIX_ACTIVE
+      key: proc.num[,,,"(^|/)wazuh-manager-remoted([[:space:]]|$)"]
+      delay: 1m
+      history: 31d
+      value_type: UNSIGNED
+      triggers:
+      - uuid: 1aba00131b8f458ea364ca5e822f7e58
+        expression: max(/Wazuh 5 Manager by Zabbix agent/proc.num[,,,"(^|/)wazuh-manager-remoted([[:space:]]|$)"],#3)=0
+        name: 'Wazuh 5 Manager: remoted is not running'
+        priority: HIGH
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: b6a2b12eb96c4c6a8941858166aa2825
+      name: 'Wazuh 5 Manager: Log errors and critical messages'
+      type: ZABBIX_ACTIVE
+      key: log[{$WAZUH.MANAGER.LOG.PATH},"{$WAZUH.MANAGER.LOG.ERROR.REGEX}",,,skip]
+      delay: 10s
+      history: 7d
+      trends: '0'
+      value_type: LOG
+      triggers:
+      - uuid: 619e71e4f6254b16b14f90d046e5d314
+        expression: count(/Wazuh 5 Manager by Zabbix agent/log[{$WAZUH.MANAGER.LOG.PATH},"{$WAZUH.MANAGER.LOG.ERROR.REGEX}",,,skip],5m)>0
+        name: 'Wazuh 5 Manager: Errors or critical log messages detected'
+        priority: WARNING
+        tags:
+        - tag: scope
+          value: availability
+    macros:
+    - macro: '{$WAZUH.MANAGER.LOG.PATH}'
+      value: /var/wazuh-manager/logs/wazuh-manager.log
+      description: Path of the readable Wazuh 5 manager text log.
+    - macro: '{$WAZUH.MANAGER.LOG.ERROR.REGEX}'
+      value: ': (ERROR|CRITICAL):'
+      description: Wazuh 5 manager log error pattern.
+  graphs:
+  - uuid: dae3480367d64150a284e86fd22f090e
+    name: 'Wazuh Indexer: Shards'
+    graph_items:
+    - sortorder: '0'
+      color: 00C48C
+      item:
+        host: Wazuh Indexer by HTTP
+        key: wazuh.indexer.shards.active
+    - sortorder: '1'
+      color: E45959
+      item:
+        host: Wazuh Indexer by HTTP
+        key: wazuh.indexer.shards.unassigned
+  - uuid: 48d3c6f04ba64433ba0604f2d375df2e
+    name: 'Wazuh Manager: Processes'
+    graph_items:
+    - sortorder: '0'
+      color: 00C48C
+      item:
+        host: Wazuh Manager by Zabbix agent
+        key: proc.num[wazuh-analysisd]
+    - sortorder: '1'
+      color: 7499FF
+      item:
+        host: Wazuh Manager by Zabbix agent
+        key: proc.num[wazuh-remoted]
+    - sortorder: '2'
+      color: FFA059
+      item:
+        host: Wazuh Manager by Zabbix agent
+        key: proc.num[{$WAZUH.FILEBEAT.PROCESS}]
