@@ -2,7 +2,7 @@
 
 ## Overview
 
-Zabbix 8.0 template for Sophos Firewall (SFOS) over SNMP, built to raise **one root-cause alert per failure** instead of an alert storm. Template version 2.0.1.
+Zabbix 8.0 template for Sophos Firewall (SFOS) over SNMP, built to raise **one root-cause alert per failure** instead of an alert storm. Template version 2.0.3.
 
 - A down port suppresses its VLANs and the IPsec tunnels that use it; an unreachable firewall suppresses everything else on it.
 - Interfaces are keyed by name, so items keep their history when SFOS renumbers ifIndex as xfrm interfaces come and go.
@@ -75,6 +75,8 @@ Step-by-step guide, verification and upgrade notes: https://github.com/richard10
 |{$SFOS.LIC.EXPIRY.WARN}|Days before expiry for the Warning alert.|`30`|
 |{$SFOS.LIC.STATUS.MATCHES}|License statuses to discover: 1 evaluating, 3 subscribed, 4 expired, 5 deactivated. 0 none and 2 not subscribed are left out.|`^(1\|3\|4\|5)$`|
 |{$SFOS.MEMORY.PUSED.MAX}||`90`|
+|{$SFOS.NODATA.TIME}|Time without any stored ICMP or SNMP value before "No ICMP data for ..." or "No SNMP data for ..." fires.|`15m`|
+|{$SFOS.OUTAGE.DISASTER.TIME}|Time every enabled WAN address must be unreachable before "Unavailable by ICMP ping for ..." (Disaster).|`10m`|
 |{$SFOS.POE.UTIL.WARN}|Warn when a PoE port uses more than this percent of its configured limit.|`90`|
 |{$SFOS.SERVICE.DOWN.TIME}|How long an expected service may report anything other than running before it alerts.|`15m`|
 |{$SFOS.SERVICE.EXPECTED}|Set to 1 with the service as context on hosts where it must run, e.g. {$SFOS.SERVICE.EXPECTED:"ips"}. Contexts: dns, ha, ips, sslvpn, ipsec, database, network, av, webserver, ntp, logging, ssh.|`0`|
@@ -96,6 +98,8 @@ Step-by-step guide, verification and upgrade notes: https://github.com/richard10
 |{$SFOS.VPN.PARTIAL.TIME}||`15m`|
 |{$SFOS.VPN.PEER.WINDOW}|A peer WAN counts as reachable if it answered ping within this window.|`3m`|
 |{$SFOS.VPN.TYPE.MATCHES}|1=host-to-host, 2=site-to-site, 3=tunnel-interface (route-based).|`^(2\|3)$`|
+|{$SFOS.VPN.WAN.SETTLE}|After a local or peer WAN address answers ping again, tunnels using it get this long to re-establish before a tunnel-down or "all tunnels down" alert can fire.|`3m`|
+|{$SFOS.WAN.DOWN.HIGH.TIME}|Time a single WAN address must be unreachable, while the firewall answers on another WAN, before its High alert.|`1h`|
 |{$SFOS.WAN2.ADDRESS}|Second WAN address (public IP or DNS name), pinged by Zabbix. Set with {$SFOS.WAN2.CHECK} = 1. WAN1 is always the host interface address.|``|
 |{$SFOS.WAN2.CHECK}|1 = ping {$SFOS.WAN2.ADDRESS} too. The firewall counts as unavailable only when every WAN that is turned on fails, with a Warning when one fails.|`0`|
 |{$SFOS.WAN3.ADDRESS}|WAN3 address (public IP or DNS name). Set with {$SFOS.WAN3.CHECK} = 1.|``|
@@ -125,6 +129,7 @@ There are no template links in this template.
 |Interface zones discovery (REST API)|Zone tracking for enabled interfaces only: admin-up over SNMP (and not marked disabled in the REST API when {$SFOS.API.URL} is set), using the same name filters as Network interfaces discovery; xfrm tunnels excluded. Runs only where {$SFOS.API.KEY} is set; the zone values come from the REST API poll|`SNMP_AGENT`|sfos.zone.discovery|
 |Tunnel interfaces (xfrm) traffic discovery|Traffic graphs only for route-based VPN xfrm interfaces. No alerting here: tunnel up/down comes from the named VPN discovery. With {$SFOS.API.URL} and {$SFOS.API.KEY} set, xfrm interfaces you renamed on the firewall show that name, e.g. "Tunnel Branch-A (xfrm3)"; if that API call fails, this rule ke|`SNMP_AGENT`|net.if.xfrm.discovery|
 |IPsec VPN connections discovery|SFOS-FIREWALL-MIB sfosIPSecVpnTunnelTable. Activated site-to-site and route-based (tunnel-interface) connections only. Tunnel names matching {$SFOS.VPN.NAME.REGEX} (e.g. AA1_BB2) also get a peer check: the down alert is suppressed while the peer firewall's WAN address it connects to is unreachable.|`SNMP_AGENT`|sfos.vpn.discovery|
+|VPN peer site discovery|Peer site codes from this firewall's tunnel names ({$SFOS.VPN.NAME.REGEX}, e.g. AA1_BB2 = site BB). One set of items per peer site, and a High alert when every tunnel to that site is down while at least one is expected up.|`SNMP_AGENT`|sfos.vpn.peer.discovery|
 |Hardware sensors discovery (SFOS v22+)|sfosXGSystemHealth: CPU/NPU temperature, fans, power supplies and PoE ports, depending on XGS model. Needs SFOS 22.0 GA Build 411 or later (earlier builds return values as strings). Virtual and cloud firewalls return nothing here.|`SNMP_AGENT`|sfos.hw.discovery|
 |License discovery|sfosXGLicenseDetails: one entity per license the firewall holds (by default evaluating, subscribed, expired or deactivated; see {$SFOS.LIC.STATUS.MATCHES}). Licenses that are not subscribed are not discovered, so unused features raise nothing.|`SNMP_AGENT`|sfos.license.discovery|
 |VPN site WAN discovery|Learns this firewall's site code and WAN numbers from its own tunnel names (e.g. BB2_AA1 = site BB, WAN2) and creates a "WAN n reachable" item per WAN (WAN1-WAN4), tagged with the site, for VPN peers to check. Runs only where {$SFOS.VPN.GROUP} is set; peers match on the same group and site. Follows |`SNMP_AGENT`|sfos.vpn.site.discovery|
@@ -143,9 +148,10 @@ There are no template links in this template.
 |raw|Raw: hardware sensors|`SNMP_AGENT`|sfos.hw.walk|
 |raw|Raw: licenses|`SNMP_AGENT`|sfos.license.walk|
 |health|ICMP ping: WAN1 (host address)|`SIMPLE`|icmpping|
-|health|ICMP ping: WAN2 address|`SIMPLE`|icmpping[{$SFOS.WAN2.ADDRESS}]|
-|health|ICMP ping: WAN3 address|`SIMPLE`|icmpping[{$SFOS.WAN3.ADDRESS}]|
-|health|ICMP ping: WAN4 address|`SIMPLE`|icmpping[{$SFOS.WAN4.ADDRESS}]|
+|health|ICMP ping: WAN2 address (used only when its check macro is 1)|`SIMPLE`|icmpping[{$SFOS.WAN2.ADDRESS}]|
+|health|ICMP ping: WAN3 address (used only when its check macro is 1)|`SIMPLE`|icmpping[{$SFOS.WAN3.ADDRESS}]|
+|health|ICMP ping: WAN4 address (used only when its check macro is 1)|`SIMPLE`|icmpping[{$SFOS.WAN4.ADDRESS}]|
+|health|Other WANs reachable|`CALCULATED`|sfos.wan.other.up|
 |health|ICMP packet loss: WAN1 (host address)|`SIMPLE`|icmppingloss|
 |health|ICMP response time: WAN1 (host address)|`SIMPLE`|icmppingsec|
 |health|ICMP packet loss: WAN2|`SIMPLE`|icmppingloss[{$SFOS.WAN2.ADDRESS}]|
@@ -248,6 +254,14 @@ There are no template links in this template.
 |vpn|VPN {#VPN.NAME}: Local gateway interface status ({#VPN.PARENT})|`CALCULATED`|sfos.vpn.parent.status["{#VPN.NAME}"]|
 |vpn|VPN {#VPN.NAME}: Peer {#VPN.PEER.SITE} WAN{#VPN.PEER.WAN} monitored|`CALCULATED`|sfos.vpn.peer.known["{#VPN.NAME}"]|
 |vpn|VPN {#VPN.NAME}: Peer {#VPN.PEER.SITE} WAN{#VPN.PEER.WAN} reachable|`CALCULATED`|sfos.vpn.peer.up["{#VPN.NAME}"]|
+|vpn|VPN {#VPN.NAME}: Local WAN{#VPN.LOCAL.WAN} reachable|`CALCULATED`|sfos.vpn.local.up["{#VPN.NAME}"]|
+|vpn|VPN {#VPN.NAME}: Expected up (local WAN only)|`CALCULATED`|sfos.vpn.expected["{#VPN.NAME}",local]|
+|vpn|VPN {#VPN.NAME}: Expected up (local WAN and peer reachable)|`CALCULATED`|sfos.vpn.expected["{#VPN.NAME}",peer]|
+|vpn|VPN to site {#PEER.SITE}: tunnels monitored|`CALCULATED`|sfos.vpn.site.tunnels[{#PEER.SITE}]|
+|vpn|VPN to site {#PEER.SITE}: tunnels up|`CALCULATED`|sfos.vpn.site.up[{#PEER.SITE}]|
+|vpn|VPN to site {#PEER.SITE}: peer firewall WANs monitored|`CALCULATED`|sfos.vpn.site.peer.known[{#PEER.SITE}]|
+|vpn|VPN to site {#PEER.SITE}: peer firewall WANs reachable|`CALCULATED`|sfos.vpn.site.peer.up[{#PEER.SITE}]|
+|vpn|VPN to site {#PEER.SITE}: tunnels expected up|`CALCULATED`|sfos.vpn.site.expected[{#PEER.SITE}]|
 |hardware|Temperature: {#HW.NAME}|`DEPENDENT`|sfos.hw.temp[{#HW.ID}]|
 |hardware|Fan speed: {#HW.NAME}|`DEPENDENT`|sfos.hw.fan[{#HW.ID}]|
 |hardware|Power supply: {#HW.NAME}|`DEPENDENT`|sfos.hw.psu[{#HW.ID}]|
@@ -265,15 +279,21 @@ There are no template links in this template.
 
 |Name|Severity|
 |----|--------|
-|Unavailable by ICMP ping|High|
+|Unavailable by ICMP ping|Average|
+|Unavailable by ICMP ping for {$SFOS.OUTAGE.DISASTER.TIME}|Disaster|
 |Host address (WAN1) unreachable, reachable on another WAN|Average|
-|WAN2 address unreachable|Warning|
-|WAN3 address unreachable|Warning|
-|WAN4 address unreachable|Warning|
+|WAN1 (host address) unreachable for {$SFOS.WAN.DOWN.HIGH.TIME}|High|
+|WAN2 address unreachable|Average|
+|WAN2 address unreachable for {$SFOS.WAN.DOWN.HIGH.TIME}|High|
+|WAN3 address unreachable|Average|
+|WAN3 address unreachable for {$SFOS.WAN.DOWN.HIGH.TIME}|High|
+|WAN4 address unreachable|Average|
+|WAN4 address unreachable for {$SFOS.WAN.DOWN.HIGH.TIME}|High|
 |HA: this node is in faulty state|High|
 |HA: peer node is in faulty state|High|
-|Zabbix server has lost internet access|High|
+|Zabbix server has lost internet access|Disaster|
 |No SNMP data collection|Warning|
+|No SNMP data for {$SFOS.NODATA.TIME}|Average|
 |Sophos REST API: requests failing|Warning|
 |HA state changed (now {ITEM.VALUE2})|Warning|
 |IPS signatures not updated for {$SFOS.SIG.IPS.MAXAGE}|Warning|
@@ -285,6 +305,7 @@ There are no template links in this template.
 |High ICMP response time on WAN3 (over {$ICMP.RESPONSE.TIME.WARN:"WAN3"}s for 5m)|Warning|
 |High ICMP packet loss on WAN4 (over {$ICMP.LOSS.WARN:"WAN4"}% for 5m)|Warning|
 |High ICMP response time on WAN4 (over {$ICMP.RESPONSE.TIME.WARN:"WAN4"}s for 5m)|Warning|
+|No ICMP data for {$SFOS.NODATA.TIME}|Average|
 |Firewall has been restarted (uptime < 10m)|Warning|
 |High CPU utilization (over {$CPU.UTIL.CRIT}% for 5m)|Warning|
 |Firmware version changed (now {ITEM.VALUE})|Information|
@@ -327,12 +348,13 @@ There are no template links in this template.
 |VPN {#VPN.NAME}: Tunnel down (gateway {#VPN.PARENT} and peer {#VPN.PEER.SITE} WAN{#VPN.PEER.WAN} are up)|Average|
 |VPN {#VPN.NAME}: Tunnel down (peer {#VPN.PEER.SITE} WAN{#VPN.PEER.WAN} is up, no gateway check)|Average|
 |VPN {#VPN.NAME}: Tunnel partially active for {$SFOS.VPN.PARTIAL.TIME}|Warning|
+|VPN to site {#PEER.SITE}: all tunnels down|High|
 |PoE {#HW.NAME}: power near limit (over {$SFOS.POE.UTIL.WARN}%)|Warning|
 |Temperature: {#HW.NAME} above {$SFOS.TEMP.CRIT:"{#HW.NAME}"}°C|High|
 |Temperature: {#HW.NAME} above {$SFOS.TEMP.WARN:"{#HW.NAME}"}°C|Warning|
 |Fan speed: {#HW.NAME} stopped|Average|
 |Power supply: {#HW.NAME} failed|High|
-|License {#LIC.NAME} expires within {$SFOS.LIC.EXPIRY.CRIT:"{#LIC.NAME}"} days|High|
+|License {#LIC.NAME} expires within {$SFOS.LIC.EXPIRY.CRIT:"{#LIC.NAME}"} days|Average|
 |License {#LIC.NAME} expires within {$SFOS.LIC.EXPIRY.WARN:"{#LIC.NAME}"} days|Warning|
 |License {#LIC.NAME} has expired|High|
 
