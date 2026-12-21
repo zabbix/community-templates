@@ -1,0 +1,4085 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+  - uuid: 36bff6c29af64692839d077febfc7079
+    name: Templates/Network devices
+  templates:
+  - uuid: 3e98168863b243b0baf728383515e585
+    template: Palo Alto NGFW by SNMP
+    name: Palo Alto NGFW by SNMP
+    description: |
+      Standalone Zabbix 8.0 SNMP template for Palo Alto Networks Next-Generation Firewalls (NGFW).
+      Tested on Palo Alto VM-300 (PAN-OS 11.1.6-h10) and designed for general Palo Alto NGFW deployments (both VM-Series and physical PA-Series appliances), supporting SNMPv2c and SNMPv3.
+
+      Author: aktezed
+
+      MIBs used:
+      - SNMPv2-MIB
+      - IF-MIB (64-bit counters)
+      - HOST-RESOURCES-MIB
+      - ENTITY-MIB & ENTITY-SENSOR-MIB
+      - PAN-COMMON-MIB (1.3.6.1.4.1.25461.2.1.2)
+      - BGP4-MIB (optional, disabled by default)
+
+      Monitored components:
+      - Availability (SNMP & ICMP) and System/Inventory metadata
+      - PAN-OS, App-ID, Threat, Antivirus, URL Filtering, GlobalProtect, and WildFire versions
+      - High Availability (HA mode, local/peer state, HA-aware interface link-down suppression)
+      - Panorama connection status (optional alert via {$PA.PANORAMA.CHECK}=1)
+      - Sessions (total, TCP, UDP, ICMP, SSL Proxy, utilization %) and Device Logging rate
+      - GlobalProtect Gateway utilization, active tunnels, and maximum tunnels
+      - LLD: Management Plane & Dataplane CPUs, Memory & Swap, Disk Storage (accurate allocation units), Dataplane Packet Buffers/Descriptors, 64-bit Network Interfaces, VSYS (sessions & CPS), Security Zones CPS, Hardware Temperature & Fan sensors (safe/empty on VM-Series)
+      - Optional (disabled by default): BGP Peers discovery & Palo Alto SNMP Traps
+    wizard_ready: 'YES'
+    vendor:
+      name: aktezed
+      version: 8.0-0
+    groups:
+    - name: Templates/Network devices
+    items:
+    - uuid: 9e1bd28c1ec14527833a7d1542e5d1bd
+      name: SNMP agent availability
+      type: INTERNAL
+      key: zabbix[host,snmp,available]
+      history: 7d
+      description: |-
+        Availability of SNMP checks on the host. The value of this item corresponds to availability icons in the host list.
+        Possible values:
+        0 - not available
+        1 - available
+        2 - unknown
+      valuemap:
+        name: zabbix.host.available
+      tags:
+      - tag: component
+        value: health
+      - tag: component
+        value: network
+      triggers:
+      - uuid: 47b8ba3665ca4d258c93653bf36ecfea
+        expression: max(/Palo Alto NGFW by SNMP/zabbix[host,snmp,available],{$SNMP.TIMEOUT})=0
+        name: 'Palo Alto: No SNMP data collection'
+        opdata: 'Current state: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: SNMP is not available for polling. Please check device connectivity, firewall management profile, and SNMPv2c/v3 credentials.
+        dependencies:
+        - name: 'Palo Alto: Unavailable by ICMP ping'
+          expression: max(/Palo Alto NGFW by SNMP/icmpping,#3)=0
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 257737b9f3794fd88765f9180c5f4518
+      name: ICMP ping
+      type: SIMPLE
+      key: icmpping
+      history: 7d
+      description: |-
+        Host accessibility by ICMP.
+        0 - ICMP ping failed.
+        1 - ICMP ping successful.
+      valuemap:
+        name: Service state
+      tags:
+      - tag: component
+        value: health
+      - tag: component
+        value: network
+      triggers:
+      - uuid: 9b5a518763c34406917f6ac625cf1623
+        expression: max(/Palo Alto NGFW by SNMP/icmpping,#3)=0
+        name: 'Palo Alto: Unavailable by ICMP ping'
+        priority: HIGH
+        description: Last three attempts returned timeout. Please check device connectivity.
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 44110214b671499bb0a2887119d7ff67
+      name: ICMP loss
+      type: SIMPLE
+      key: icmppingloss
+      history: 7d
+      value_type: FLOAT
+      units: '%'
+      description: Percentage of lost ICMP packets.
+      tags:
+      - tag: component
+        value: health
+      - tag: component
+        value: network
+      triggers:
+      - uuid: e58b78719ca34eababa77219cbd63363
+        expression: min(/Palo Alto NGFW by SNMP/icmppingloss,5m)>{$ICMP_LOSS_WARN} and min(/Palo Alto NGFW by SNMP/icmppingloss,5m)<100
+        name: 'Palo Alto: High ICMP ping loss'
+        opdata: 'Loss: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: ICMP ping packet loss detected.
+        dependencies:
+        - name: 'Palo Alto: Unavailable by ICMP ping'
+          expression: max(/Palo Alto NGFW by SNMP/icmpping,#3)=0
+        tags:
+        - tag: scope
+          value: availability
+        - tag: scope
+          value: performance
+    - uuid: a85e8bfb27154ebda0238fbcb65b3713
+      name: ICMP response time
+      type: SIMPLE
+      key: icmppingsec
+      history: 7d
+      value_type: FLOAT
+      units: s
+      description: ICMP round-trip response time in seconds.
+      tags:
+      - tag: component
+        value: health
+      - tag: component
+        value: network
+      triggers:
+      - uuid: 3336254c185b487e8aa53014052eeb79
+        expression: avg(/Palo Alto NGFW by SNMP/icmppingsec,5m)>{$ICMP_RESPONSE_TIME_WARN}
+        name: 'Palo Alto: High ICMP ping response time'
+        opdata: 'Value: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: Average ICMP response time is too high.
+        dependencies:
+        - name: 'Palo Alto: High ICMP ping loss'
+          expression: min(/Palo Alto NGFW by SNMP/icmppingloss,5m)>{$ICMP_LOSS_WARN} and min(/Palo Alto NGFW by SNMP/icmppingloss,5m)<100
+        - name: 'Palo Alto: Unavailable by ICMP ping'
+          expression: max(/Palo Alto NGFW by SNMP/icmpping,#3)=0
+        tags:
+        - tag: scope
+          value: availability
+        - tag: scope
+          value: performance
+    - uuid: 98d5e6e197b448b780a902039966ddcd
+      name: System description
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.2.1.1.1.0]
+      key: system.descr[sysDescr.0]
+      delay: 15m
+      history: 7d
+      value_type: CHAR
+      description: |-
+        MIB: SNMPv2-MIB
+        Full textual description of the Palo Alto Networks device.
+      inventory_link: HARDWARE
+      preprocessing:
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 12h
+      tags:
+      - tag: component
+        value: system
+    - uuid: 40b355c39d7b40b0a3101f7088d3a99f
+      name: System object ID
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.2.1.1.2.0]
+      key: system.objectid[sysObjectID.0]
+      delay: 15m
+      history: 7d
+      value_type: CHAR
+      description: |-
+        MIB: SNMPv2-MIB
+        The vendor's authoritative identification of the network management subsystem.
+      preprocessing:
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 12h
+      tags:
+      - tag: component
+        value: system
+    - uuid: 96c57b7fcfc64340aa44b1e4639d7ceb
+      name: System contact details
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.2.1.1.4.0]
+      key: system.contact[sysContact.0]
+      delay: 15m
+      history: 7d
+      value_type: CHAR
+      description: |-
+        MIB: SNMPv2-MIB
+        Contact person for this managed node.
+      inventory_link: CONTACT
+      preprocessing:
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 12h
+      tags:
+      - tag: component
+        value: system
+    - uuid: aaa7ef0be34a40a0a249b76b6c7170e1
+      name: System name
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.2.1.1.5.0]
+      key: system.name[sysName.0]
+      delay: 15m
+      history: 7d
+      value_type: CHAR
+      description: |-
+        MIB: SNMPv2-MIB
+        An administratively-assigned name (hostname/FQDN) for this firewall.
+      inventory_link: NAME
+      preprocessing:
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 12h
+      tags:
+      - tag: component
+        value: system
+      triggers:
+      - uuid: ef2b94fa19af4ba69f0247a35ca7720e
+        expression: last(/Palo Alto NGFW by SNMP/system.name[sysName.0],#1)<>last(/Palo Alto NGFW by SNMP/system.name[sysName.0],#2) and length(last(/Palo Alto NGFW by SNMP/system.name[sysName.0]))>0
+        name: 'Palo Alto: System name has changed'
+        event_name: 'Palo Alto: System name has changed (new name: {ITEM.VALUE})'
+        priority: INFO
+        description: The name of the system has changed. Acknowledge to close the problem manually.
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: notice
+        - tag: scope
+          value: security
+    - uuid: fe4ab6327d334d61be7132b1f1f0b4ac
+      name: System location
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.2.1.1.6.0]
+      key: system.location[sysLocation.0]
+      delay: 15m
+      history: 7d
+      value_type: CHAR
+      description: |-
+        MIB: SNMPv2-MIB
+        Physical location of this firewall.
+      inventory_link: LOCATION
+      preprocessing:
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 12h
+      tags:
+      - tag: component
+        value: system
+    - uuid: c6ea638bfdee495ab74cd69fab275977
+      name: Uptime (network)
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.2.1.1.3.0]
+      key: system.net.uptime[sysUpTime.0]
+      delay: 30s
+      history: 7d
+      trends: '0'
+      units: uptime
+      description: |-
+        MIB: SNMPv2-MIB
+        Time since the network management portion of the system was last re-initialized.
+      preprocessing:
+      - type: MULTIPLIER
+        parameters:
+        - '0.01'
+      tags:
+      - tag: component
+        value: system
+    - uuid: 18410719c1a3425b863f10a4fe9ffc19
+      name: Uptime (hardware)
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.2.1.25.1.1.0]
+      key: system.hw.uptime[hrSystemUptime.0]
+      delay: 30s
+      history: 7d
+      trends: '0'
+      units: uptime
+      description: |-
+        MIB: HOST-RESOURCES-MIB
+        The amount of time since this host was last initialized.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: CUSTOM_VALUE
+        error_handler_params: '0'
+      - type: MULTIPLIER
+        parameters:
+        - '0.01'
+      tags:
+      - tag: component
+        value: system
+      triggers:
+      - uuid: 80d957cd3ee640a78bbdb45df4d56124
+        expression: (last(/Palo Alto NGFW by SNMP/system.hw.uptime[hrSystemUptime.0])>0 and last(/Palo Alto NGFW by SNMP/system.hw.uptime[hrSystemUptime.0])<10m) or (last(/Palo Alto NGFW by SNMP/system.hw.uptime[hrSystemUptime.0])=0 and last(/Palo Alto NGFW by SNMP/system.net.uptime[sysUpTime.0])<10m)
+        name: 'Palo Alto: Host has been restarted'
+        event_name: 'Palo Alto: {HOST.NAME} has been restarted'
+        priority: WARNING
+        description: Uptime is less than 10 minutes.
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: notice
+    - uuid: 2af4e0be2cb0487ea84b3b83037fb28f
+      name: PAN-OS software version
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.1.1.0]
+      key: system.sw.os[panSysSwVersion.0]
+      delay: 1h
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Full PAN-OS software version (e.g., 11.1.6-h10).
+      inventory_link: OS
+      preprocessing:
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      tags:
+      - tag: component
+        value: os
+      - tag: component
+        value: system
+      triggers:
+      - uuid: 90b0b6bf587f46ae98c7ac7dfb68a205
+        expression: last(/Palo Alto NGFW by SNMP/system.sw.os[panSysSwVersion.0],#1)<>last(/Palo Alto NGFW by SNMP/system.sw.os[panSysSwVersion.0],#2) and length(last(/Palo Alto NGFW by SNMP/system.sw.os[panSysSwVersion.0]))>0
+        name: 'Palo Alto: PAN-OS version has changed'
+        event_name: 'Palo Alto: PAN-OS version has changed (new version: {ITEM.VALUE})'
+        priority: INFO
+        description: Operating system version has changed. Acknowledge to close manually.
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: notice
+    - uuid: c20eab761b3d453db1ffd26b71d7cd1d
+      name: Hardware version
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.1.2.0]
+      key: system.hw.version[panSysHwVersion.0]
+      delay: 1h
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Hardware version of the Palo Alto Networks unit.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      tags:
+      - tag: component
+        value: hardware
+    - uuid: 9f00220ea06d4fe3b048674038ab6f02
+      name: Hardware serial number
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.1.3.0]
+      key: system.hw.serialnumber[panSysSerialNumber.0]
+      delay: 1h
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        The serial number of the firewall unit.
+      inventory_link: SERIALNO_A
+      preprocessing:
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      tags:
+      - tag: component
+        value: system
+      triggers:
+      - uuid: d93e228b19f544ba9cb7db378d081f23
+        expression: last(/Palo Alto NGFW by SNMP/system.hw.serialnumber[panSysSerialNumber.0],#1)<>last(/Palo Alto NGFW by SNMP/system.hw.serialnumber[panSysSerialNumber.0],#2) and length(last(/Palo Alto NGFW by SNMP/system.hw.serialnumber[panSysSerialNumber.0]))>0
+        name: 'Palo Alto: Device has been replaced'
+        event_name: 'Palo Alto: Device has been replaced (new serial number: {ITEM.VALUE})'
+        priority: INFO
+        description: Device serial number has changed. Acknowledge to close manually.
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: notice
+    - uuid: 2394f60d2ea044268680af405d876c14
+      name: Hardware model (Chassis type)
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.2.1.0]
+      key: system.hw.model[panChassisType.0]
+      delay: 1h
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Chassis type / model for this Palo Alto device (e.g., PA-VM, PA-440, PA-1410, PA-3410).
+      inventory_link: MODEL
+      preprocessing:
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      tags:
+      - tag: component
+        value: hardware
+      - tag: component
+        value: system
+    - uuid: 046766f3514045c7ac921af541763ae7
+      name: App-ID content version
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.1.7.0]
+      key: pan.content.app[panSysAppVersion.0]
+      delay: 1h
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Currently installed application definition version.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      tags:
+      - tag: component
+        value: content
+    - uuid: 08bbd378e6e14268bd5c15359badae78
+      name: Antivirus signature version
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.1.8.0]
+      key: pan.content.av[panSysAvVersion.0]
+      delay: 1h
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Currently installed antivirus signature version.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      tags:
+      - tag: component
+        value: content
+    - uuid: 89d2f197a2394e428e3222d5a2b4dc87
+      name: Threat signature version
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.1.9.0]
+      key: pan.content.threat[panSysThreatVersion.0]
+      delay: 1h
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Currently installed threat (IPS/IDS) definition version.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      tags:
+      - tag: component
+        value: content
+    - uuid: 3627c4cd6c1d4b138ea80e05a3e6d56a
+      name: URL filtering version
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.1.10.0]
+      key: pan.content.url[panSysUrlFilteringVersion.0]
+      delay: 1h
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Currently installed URL filtering database version.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      tags:
+      - tag: component
+        value: content
+    - uuid: 6b3d8f6e4819449cbe3371960669913e
+      name: URL filtering database
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.1.14.0]
+      key: pan.content.url_db[panSysUrlFilteringDatabase.0]
+      delay: 1h
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Currently installed URL filtering database provider (e.g., pan-db).
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      tags:
+      - tag: component
+        value: content
+    - uuid: 960ba304a48441599b15995b3ee497a6
+      name: GlobalProtect client package version
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.1.15.0]
+      key: pan.content.gp_client[panSysGlobalProtectClientVersion.0]
+      delay: 1h
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Currently installed GlobalProtect client package version.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      tags:
+      - tag: component
+        value: content
+    - uuid: c8b9511626e54fc0bd2dfeb22b9fb614
+      name: WildFire signature version
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.1.17.0]
+      key: pan.content.wildfire[panSysWildfireVersion.0]
+      delay: 1h
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Currently installed WildFire content version.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      tags:
+      - tag: component
+        value: content
+    - uuid: e589b0a1807a4137a168777ff4d17dcc
+      name: HA local state
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.1.11.0]
+      key: pan.ha.state[panSysHAState.0]
+      delay: 1m
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Current high-availability local state (e.g., disabled, active, passive, active-primary, active-secondary, suspended, non-functional).
+      preprocessing:
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      tags:
+      - tag: component
+        value: ha
+      triggers:
+      - uuid: 79f43ae9027b4dda80e4046875e46e88
+        expression: last(/Palo Alto NGFW by SNMP/pan.ha.state[panSysHAState.0],#1)<>last(/Palo Alto NGFW by SNMP/pan.ha.state[panSysHAState.0],#2)
+        name: 'Palo Alto: HA local state has changed'
+        event_name: 'Palo Alto: HA local state has changed (current: {ITEM.LASTVALUE1})'
+        opdata: 'Current state: {ITEM.LASTVALUE1}'
+        priority: AVERAGE
+        description: High Availability local state has changed (possible HA failover). Acknowledge to close manually.
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: ffcbd3ccdbea469b89529d42de272cb2
+        expression: '{$PA.HA.CHECK}=1 and last(/Palo Alto NGFW by SNMP/pan.ha.state[panSysHAState.0])<>"{$PA.HA.EXPECTED_STATE}"'
+        name: 'Palo Alto: HA local state is not expected'
+        event_name: 'Palo Alto: HA local state is {ITEM.LASTVALUE1} (expected: {$PA.HA.EXPECTED_STATE})'
+        opdata: 'Current state: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: Set {$PA.HA.CHECK}=1 on HA firewalls and set {$PA.HA.EXPECTED_STATE} to 'active' or 'passive' per node. Keep {$PA.HA.CHECK}=0 on standalone firewalls.
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: ff70d4ff68b74317affe826d10a04091
+        expression: find(/Palo Alto NGFW by SNMP/pan.ha.state[panSysHAState.0],,"iregexp","^(non-functional|suspended)$")=1
+        name: 'Palo Alto: HA local state is non-functional or suspended'
+        opdata: 'Current state: {ITEM.LASTVALUE1}'
+        priority: HIGH
+        description: Firewall High Availability state is non-functional or suspended.
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: b9c20ce9928c49b5a61173358c79f0e7
+      name: HA peer state
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.1.12.0]
+      key: pan.ha.peer.state[panSysHAPeerState.0]
+      delay: 1m
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Current peer high-availability state.
+      preprocessing:
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      tags:
+      - tag: component
+        value: ha
+      triggers:
+      - uuid: 512b3f16a010417a934169dc7bdc7bc1
+        expression: last(/Palo Alto NGFW by SNMP/pan.ha.peer.state[panSysHAPeerState.0],#1)<>last(/Palo Alto NGFW by SNMP/pan.ha.peer.state[panSysHAPeerState.0],#2)
+        name: 'Palo Alto: HA peer state has changed'
+        event_name: 'Palo Alto: HA peer state has changed (current: {ITEM.LASTVALUE1})'
+        opdata: 'Peer state: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: High Availability peer state has changed. Acknowledge to close manually.
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: f23d7fc45c4e46e5b9b1b688c8d38bdf
+      name: HA mode
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.1.13.0]
+      key: pan.ha.mode[panSysHAMode.0]
+      delay: 15m
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Current high-availability mode (disabled, active-passive, or active-active).
+      preprocessing:
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      tags:
+      - tag: component
+        value: ha
+    - uuid: 1d8b259b7cde427581e304ba06902c22
+      name: Panorama primary connection status
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.4.1.0]
+      key: pan.mgmt.panorama1[panMgmtPanoramaConnected.0]
+      delay: 5m
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Current connection status to primary Panorama server (connected / not-connected).
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      tags:
+      - tag: component
+        value: management
+      triggers:
+      - uuid: ffc5558984474172bc2f688394e9518c
+        expression: '{$PA.PANORAMA.CHECK}=1 and last(/Palo Alto NGFW by SNMP/pan.mgmt.panorama1[panMgmtPanoramaConnected.0])<>"connected"'
+        name: 'Palo Alto: Primary Panorama connection lost'
+        opdata: 'Status: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: Set {$PA.PANORAMA.CHECK}=1 on Panorama-managed firewalls to alert on Panorama disconnection.
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 8f531962a6ae417e9475fbb6991ca78e
+      name: Panorama secondary connection status
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.4.2.0]
+      key: pan.mgmt.panorama2[panMgmtPanorama2Connected.0]
+      delay: 5m
+      history: 30d
+      value_type: CHAR
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Current connection status to secondary Panorama server (connected / not-connected).
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      tags:
+      - tag: component
+        value: management
+    - uuid: f4ef1874f8274c81a899ed3e2ef8a7ee
+      name: Session utilization
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.3.1.0]
+      key: pan.session.util[panSessionUtilization.0]
+      delay: 1m
+      history: 30d
+      value_type: FLOAT
+      units: '%'
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Session table utilization percentage (0-100%).
+      tags:
+      - tag: component
+        value: sessions
+      triggers:
+      - uuid: 2c2c561bba8749448798e14998e75d1f
+        expression: min(/Palo Alto NGFW by SNMP/pan.session.util[panSessionUtilization.0],5m)>{$PA.SESSION.UTIL.CRIT}
+        name: 'Palo Alto: Session utilization is critically high'
+        event_name: 'Palo Alto: Session utilization is critically high (>{$PA.SESSION.UTIL.CRIT}%)'
+        opdata: 'Current utilization: {ITEM.LASTVALUE1}'
+        priority: HIGH
+        description: Firewall session table utilization has exceeded {$PA.SESSION.UTIL.CRIT}% for 5 minutes.
+        tags:
+        - tag: scope
+          value: capacity
+        - tag: scope
+          value: performance
+      - uuid: c2664d8f41004bf7b51d637adbbc70b2
+        expression: min(/Palo Alto NGFW by SNMP/pan.session.util[panSessionUtilization.0],5m)>{$PA.SESSION.UTIL.WARN}
+        name: 'Palo Alto: Session utilization is high'
+        event_name: 'Palo Alto: Session utilization is high (>{$PA.SESSION.UTIL.WARN}%)'
+        opdata: 'Current utilization: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: Firewall session table utilization has exceeded {$PA.SESSION.UTIL.WARN}% for 5 minutes.
+        dependencies:
+        - name: 'Palo Alto: Session utilization is critically high'
+          expression: min(/Palo Alto NGFW by SNMP/pan.session.util[panSessionUtilization.0],5m)>{$PA.SESSION.UTIL.CRIT}
+        tags:
+        - tag: scope
+          value: capacity
+        - tag: scope
+          value: performance
+    - uuid: 301558b6d9cd4f4f88f587afe7b8a641
+      name: Maximum sessions supported
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.3.2.0]
+      key: pan.session.max[panSessionMax.0]
+      delay: 15m
+      history: 30d
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Total number of sessions supported by this firewall model.
+      tags:
+      - tag: component
+        value: sessions
+      preprocessing:
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+    - uuid: eada1b84efe84bdbac96d2b3151f74a0
+      name: Active sessions (total)
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.3.3.0]
+      key: pan.session.active[panSessionActive.0]
+      delay: 1m
+      history: 30d
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Total number of currently active sessions.
+      tags:
+      - tag: component
+        value: sessions
+    - uuid: 1fb83195345749e8816a27a9b4b8d5fb
+      name: Active TCP sessions
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.3.4.0]
+      key: pan.session.active.tcp[panSessionActiveTcp.0]
+      delay: 1m
+      history: 30d
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Total number of currently active TCP sessions.
+      tags:
+      - tag: component
+        value: sessions
+    - uuid: 2b0d82cf85dd48ef93e6d9c770126cbd
+      name: Active UDP sessions
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.3.5.0]
+      key: pan.session.active.udp[panSessionActiveUdp.0]
+      delay: 1m
+      history: 30d
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Total number of currently active UDP sessions.
+      tags:
+      - tag: component
+        value: sessions
+    - uuid: db20f2b496194508aa1e2449e9cdb5fe
+      name: Active ICMP sessions
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.3.6.0]
+      key: pan.session.active.icmp[panSessionActiveICMP.0]
+      delay: 1m
+      history: 30d
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Total number of currently active ICMP sessions.
+      tags:
+      - tag: component
+        value: sessions
+    - uuid: 85c138b9bfd6417f8776090b13010929
+      name: Active SSL proxy sessions
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.3.7.0]
+      key: pan.session.active.ssl[panSessionActiveSslProxy.0]
+      delay: 1m
+      history: 30d
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Total number of currently active SSL proxy sessions.
+      tags:
+      - tag: component
+        value: sessions
+    - uuid: 489feb37a6a947098293fe18b4c29018
+      name: SSL proxy session utilization
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.3.8.0]
+      key: pan.session.ssl.util[panSessionSslProxyUtilization.0]
+      delay: 1m
+      history: 30d
+      value_type: FLOAT
+      units: '%'
+      description: |-
+        MIB: PAN-COMMON-MIB
+        SSL proxy session utilization percentage (0-100%).
+      tags:
+      - tag: component
+        value: sessions
+      triggers:
+      - uuid: 43d2cd84eaac4d1883c3f4b9ef2ef064
+        expression: min(/Palo Alto NGFW by SNMP/pan.session.ssl.util[panSessionSslProxyUtilization.0],5m)>{$PA.SSL.UTIL.WARN}
+        name: 'Palo Alto: SSL proxy utilization is high'
+        event_name: 'Palo Alto: SSL proxy utilization is high (>{$PA.SSL.UTIL.WARN}%)'
+        opdata: 'Current utilization: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: SSL proxy session utilization exceeded {$PA.SSL.UTIL.WARN}% for 5 minutes.
+        tags:
+        - tag: scope
+          value: capacity
+        - tag: scope
+          value: performance
+    - uuid: 73b4948e8fbd4a348c4497e52fa16b59
+      name: GlobalProtect gateway utilization
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.5.1.1.0]
+      key: pan.gp.util[panGPGWUtilizationPct.0]
+      delay: 1m
+      history: 30d
+      value_type: FLOAT
+      units: '%'
+      description: |-
+        MIB: PAN-COMMON-MIB
+        GlobalProtect gateway tunnel utilization percentage.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: globalprotect
+      triggers:
+      - uuid: e6c81aaf8a51435f8091ee5185163438
+        expression: min(/Palo Alto NGFW by SNMP/pan.gp.util[panGPGWUtilizationPct.0],5m)>{$PA.GP.UTIL.CRIT}
+        name: 'Palo Alto: GlobalProtect gateway utilization is critically high'
+        event_name: 'Palo Alto: GlobalProtect gateway utilization is critically high (>{$PA.GP.UTIL.CRIT}%)'
+        opdata: 'Current utilization: {ITEM.LASTVALUE1}'
+        priority: HIGH
+        description: GlobalProtect gateway utilization exceeded {$PA.GP.UTIL.CRIT}% for 5 minutes.
+        tags:
+        - tag: scope
+          value: capacity
+        - tag: scope
+          value: performance
+      - uuid: cb66b863954d462698d1d559637e0459
+        expression: min(/Palo Alto NGFW by SNMP/pan.gp.util[panGPGWUtilizationPct.0],5m)>{$PA.GP.UTIL.WARN}
+        name: 'Palo Alto: GlobalProtect gateway utilization is high'
+        event_name: 'Palo Alto: GlobalProtect gateway utilization is high (>{$PA.GP.UTIL.WARN}%)'
+        opdata: 'Current utilization: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: GlobalProtect gateway utilization exceeded {$PA.GP.UTIL.WARN}% for 5 minutes.
+        dependencies:
+        - name: 'Palo Alto: GlobalProtect gateway utilization is critically high'
+          expression: min(/Palo Alto NGFW by SNMP/pan.gp.util[panGPGWUtilizationPct.0],5m)>{$PA.GP.UTIL.CRIT}
+        tags:
+        - tag: scope
+          value: capacity
+        - tag: scope
+          value: performance
+    - uuid: 4e9cc61da62f4f1ba6a8ea98ce0e0c9d
+      name: GlobalProtect gateway maximum tunnels
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.5.1.2.0]
+      key: pan.gp.tunnels.max[panGPGWUtilizationMaxTunnels.0]
+      delay: 15m
+      history: 30d
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Maximum number of GlobalProtect tunnels allowed on this gateway.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      tags:
+      - tag: component
+        value: globalprotect
+    - uuid: 03816677480c48b2828916e1c73b65ff
+      name: GlobalProtect gateway active tunnels
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.5.1.3.0]
+      key: pan.gp.tunnels.active[panGPGWUtilizationActiveTunnels.0]
+      delay: 1m
+      history: 30d
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Current number of active GlobalProtect tunnels.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: globalprotect
+    - uuid: ce954bb941b34efab9af137950a36893
+      name: Device incoming log rate
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.7.1.1.0]
+      key: pan.logging.rate.in[panDeviceIncomingLogRate.0]
+      delay: 1m
+      history: 14d
+      units: logs/s
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Incoming log rate in logs/s on the device.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: logging
+    - uuid: 6d2acb470ba74410a8798e28302246b6
+      name: Device write log rate
+      type: SNMP_AGENT
+      snmp_oid: get[1.3.6.1.4.1.25461.2.1.2.7.1.2.0]
+      key: pan.logging.rate.write[panDeviceWriteLogRate.0]
+      delay: 1m
+      history: 14d
+      units: logs/s
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Write log rate in logs/s on the device.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: logging
+    - uuid: 58bd1ebdd29a4d519d5197d2499ea4d2
+      name: SNMP walk CPU
+      type: SNMP_AGENT
+      snmp_oid: walk[1.3.6.1.2.1.25.3.3.1.2,1.3.6.1.2.1.25.3.2.1.3,1.3.6.1.2.1.25.3.2.1.5]
+      key: system.cpu.walk
+      delay: 1m
+      history: '0'
+      value_type: TEXT
+      description: |-
+        MIB: HOST-RESOURCES-MIB
+        Master walk item for discovering and polling Management Plane & Dataplane CPUs.
+      tags:
+      - tag: component
+        value: raw
+    - uuid: 03f6dfdd6007421a842c438565055eb4
+      name: Number of CPUs
+      type: DEPENDENT
+      key: system.cpu.num
+      history: 7d
+      description: Count of monitored CPU planes/cores discovered in HOST-RESOURCES-MIB::hrProcessorTable.
+      preprocessing:
+      - type: SNMP_WALK_TO_JSON
+        parameters:
+        - '{#SNMPVALUE}'
+        - 1.3.6.1.2.1.25.3.3.1.2
+        - '0'
+        error_handler: DISCARD_VALUE
+      - type: JAVASCRIPT
+        parameters:
+        - return JSON.parse(value).length;
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: system.cpu.walk
+      tags:
+      - tag: component
+        value: cpu
+    - uuid: 67dfed9e39d74f1fa0b04186b84f08b0
+      name: CPU utilization (average across planes)
+      type: CALCULATED
+      key: system.cpu.util.avg
+      delay: 1m
+      history: 30d
+      value_type: FLOAT
+      units: '%'
+      params: avg(last_foreach(//system.cpu.util[*]))
+      description: Average CPU utilization across all discovered Management Plane and Dataplane CPUs.
+      tags:
+      - tag: component
+        value: cpu
+    - uuid: b838a3f4e4ac46e1a1a2b9a85f9b4e44
+      name: CPU utilization (peak across planes)
+      type: CALCULATED
+      key: system.cpu.util.max
+      delay: 1m
+      history: 30d
+      value_type: FLOAT
+      units: '%'
+      params: max(last_foreach(//system.cpu.util[*]))
+      description: Peak CPU utilization across all discovered Management Plane and Dataplane CPUs.
+      tags:
+      - tag: component
+        value: cpu
+    - uuid: 7eb5497cace349289146f4674f41ae75
+      name: SNMP walk storage and buffers
+      type: SNMP_AGENT
+      snmp_oid: walk[1.3.6.1.2.1.25.2.3.1.2,1.3.6.1.2.1.25.2.3.1.3,1.3.6.1.2.1.25.2.3.1.4,1.3.6.1.2.1.25.2.3.1.5,1.3.6.1.2.1.25.2.3.1.6]
+      key: vfs.storage.walk
+      delay: 2m
+      history: '0'
+      value_type: TEXT
+      description: |-
+        MIB: HOST-RESOURCES-MIB
+        Master walk item for memory, disk partitions, and dataplane packet buffers/descriptors.
+      tags:
+      - tag: component
+        value: raw
+    - uuid: 5eb7c0ea62ee4b138118c41d2c535ce2
+      name: SNMP walk network interfaces
+      type: SNMP_AGENT
+      snmp_oid: walk[1.3.6.1.2.1.2.2.1.8,1.3.6.1.2.1.2.2.1.7,1.3.6.1.2.1.31.1.1.1.18,1.3.6.1.2.1.31.1.1.1.1,1.3.6.1.2.1.2.2.1.2,1.3.6.1.2.1.2.2.1.3,1.3.6.1.2.1.31.1.1.1.6,1.3.6.1.2.1.31.1.1.1.10,1.3.6.1.2.1.2.2.1.14,1.3.6.1.2.1.2.2.1.20,1.3.6.1.2.1.2.2.1.19,1.3.6.1.2.1.2.2.1.13,1.3.6.1.2.1.31.1.1.1.15]
+      key: net.if.walk
+      delay: 1m
+      history: '0'
+      value_type: TEXT
+      description: |-
+        MIB: IF-MIB
+        Master walk item for 64-bit interface counters, statuses, speeds, errors, and discards.
+      tags:
+      - tag: component
+        value: raw
+    - uuid: 20e0cf4cd81844ec8fb70bccccf473f2
+      name: SNMP walk virtual systems (VSYS)
+      type: SNMP_AGENT
+      snmp_oid: walk[1.3.6.1.4.1.25461.2.1.2.3.9.1.1,1.3.6.1.4.1.25461.2.1.2.3.9.1.2,1.3.6.1.4.1.25461.2.1.2.3.9.1.3,1.3.6.1.4.1.25461.2.1.2.3.9.1.4,1.3.6.1.4.1.25461.2.1.2.3.9.1.5,1.3.6.1.4.1.25461.2.1.2.3.9.1.6,1.3.6.1.4.1.25461.2.1.2.3.9.1.7,1.3.6.1.4.1.25461.2.1.2.3.9.1.8]
+      key: pan.vsys.walk
+      delay: 1m
+      history: '0'
+      value_type: TEXT
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Master walk item for panVsysTable (per-VSYS sessions and CPS).
+      tags:
+      - tag: component
+        value: raw
+    - uuid: b3981d8714074f4e8fc59bd86a4497aa
+      name: SNMP walk security zones CPS
+      type: SNMP_AGENT
+      snmp_oid: walk[1.3.6.1.4.1.25461.2.1.2.3.10.1.1,1.3.6.1.4.1.25461.2.1.2.3.10.1.2,1.3.6.1.4.1.25461.2.1.2.3.10.1.3,1.3.6.1.4.1.25461.2.1.2.3.10.1.4]
+      key: pan.zone.walk
+      delay: 1m
+      history: '0'
+      value_type: TEXT
+      description: |-
+        MIB: PAN-COMMON-MIB
+        Master walk item for panZoneTable (active TCP/UDP/Other IP CPS per security zone).
+      tags:
+      - tag: component
+        value: raw
+    - uuid: 7f8dfd24ebdf4d1c80a3d7cdbf64c9dc
+      name: SNMP walk hardware sensors
+      type: SNMP_AGENT
+      snmp_oid: walk[1.3.6.1.2.1.47.1.1.1.1.2,1.3.6.1.2.1.47.1.1.1.1.7,1.3.6.1.2.1.99.1.1.1.1,1.3.6.1.2.1.99.1.1.1.4,1.3.6.1.2.1.99.1.1.1.5,1.3.6.1.2.1.99.1.1.1.6]
+      key: hw.sensor.walk
+      delay: 2m
+      history: '0'
+      value_type: TEXT
+      description: |-
+        MIB: ENTITY-MIB, ENTITY-SENSOR-MIB
+        Master walk item for physical hardware temperature and fan sensors. Safely returns no sensor rows on VM-Series (e.g. VM-300) without causing unsupported items.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: raw
+    - uuid: e4a8fd19027246f593d4679b4fb71e0d
+      name: SNMP walk BGP peers
+      type: SNMP_AGENT
+      snmp_oid: walk[1.3.6.1.2.1.15.3.1.2,1.3.6.1.2.1.15.3.1.3,1.3.6.1.2.1.15.3.1.7,1.3.6.1.2.1.15.3.1.9,1.3.6.1.2.1.15.3.1.16]
+      key: bgp.peer.walk
+      delay: 2m
+      history: '0'
+      status: DISABLED
+      value_type: TEXT
+      description: |-
+        MIB: BGP4-MIB
+        [Optional - Disabled by default] Enable this item and the 'BGP peers discovery' rule if BGP routing is used on this firewall.
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: raw
+      - tag: component
+        value: bgp
+    - uuid: efbf139a9c46447b824bbf5b3fff582a
+      name: SNMP traps (fallback)
+      type: SNMP_TRAP
+      key: snmptrap.fallback
+      history: 14d
+      status: DISABLED
+      value_type: LOG
+      description: '[Optional - Disabled by default] Collects all SNMP traps unmatched by specific snmptrap items. Enable if Zabbix SNMP trapper (snmptrapd) is configured.'
+      logtimefmt: hh:mm:sszyyyy/MM/dd
+      tags:
+      - tag: component
+        value: network
+      - tag: component
+        value: traps
+    - uuid: 5c1011dea1764ebfbf1e16c344d849f9
+      name: SNMP traps (Palo Alto Enterprise)
+      type: SNMP_TRAP
+      key: snmptrap["1.3.6.1.4.1.25461"]
+      history: 14d
+      status: DISABLED
+      value_type: LOG
+      description: '[Optional - Disabled by default] Captures Palo Alto Networks enterprise traps (PAN-TRAPS). Enable if Zabbix SNMP trapper (snmptrapd) is configured.'
+      logtimefmt: hh:mm:sszyyyy/MM/dd
+      tags:
+      - tag: component
+        value: network
+      - tag: component
+        value: traps
+      triggers:
+      - uuid: ee35a0c70fb049469b12e0f4e5e60968
+        expression: find(/Palo Alto NGFW by SNMP/snmptrap["1.3.6.1.4.1.25461"],#1,"iregexp","(HA.*down|failover|dataplane.*down)")=1
+        name: 'Palo Alto: Critical HA or Dataplane trap received'
+        status: DISABLED
+        priority: HIGH
+        description: A critical HA or Dataplane SNMP trap was received from Palo Alto Networks firewall.
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: availability
+    discovery_rules:
+    - uuid: a6482b1015d641b984b412517cbdc1d5
+      name: CPU discovery
+      type: DEPENDENT
+      key: cpu.discovery
+      filter:
+        evaltype: AND
+        conditions:
+        - macro: '{#CPU.LOAD}'
+          value: ^[0-9]+$
+      description: Discovers Management Plane and Dataplane CPUs from HOST-RESOURCES-MIB::hrProcessorTable.
+      item_prototypes:
+      - uuid: fcef7f2cb855409385ad5dbf85921671
+        name: 'CPU {#CPU.DESCR} (#{#SNMPINDEX}): Utilization'
+        type: DEPENDENT
+        key: system.cpu.util[hrProcessorLoad.{#SNMPINDEX}]
+        history: 30d
+        value_type: FLOAT
+        units: '%'
+        description: |-
+          MIB: HOST-RESOURCES-MIB
+          1-minute average CPU utilization percentage. Typically index 1 = Management Plane, index 2+ = Dataplane.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.25.3.3.1.2.{#SNMPINDEX}
+          - '0'
+        master_item:
+          key: system.cpu.walk
+        tags:
+        - tag: component
+          value: cpu
+        - tag: processor
+          value: '{#SNMPINDEX}'
+        trigger_prototypes:
+        - uuid: 87baa3fef5cb43b69edaddeeffd9eaf6
+          expression: min(/Palo Alto NGFW by SNMP/system.cpu.util[hrProcessorLoad.{#SNMPINDEX}],5m)>{$PA.CPU.UTIL.CRIT}
+          name: 'Palo Alto: CPU {#CPU.DESCR} (#{#SNMPINDEX}): High utilization (critical)'
+          event_name: 'Palo Alto: CPU {#CPU.DESCR} (#{#SNMPINDEX}): High utilization (>{$PA.CPU.UTIL.CRIT}% for 5m)'
+          opdata: 'Current utilization: {ITEM.LASTVALUE1}'
+          priority: HIGH
+          description: CPU utilization has exceeded {$PA.CPU.UTIL.CRIT}% for 5 minutes.
+          tags:
+          - tag: scope
+            value: performance
+        - uuid: 0791277fbb514ad1a3f57aa5113f4521
+          expression: min(/Palo Alto NGFW by SNMP/system.cpu.util[hrProcessorLoad.{#SNMPINDEX}],5m)>{$PA.CPU.UTIL.WARN}
+          name: 'Palo Alto: CPU {#CPU.DESCR} (#{#SNMPINDEX}): High utilization'
+          event_name: 'Palo Alto: CPU {#CPU.DESCR} (#{#SNMPINDEX}): High utilization (>{$PA.CPU.UTIL.WARN}% for 5m)'
+          opdata: 'Current utilization: {ITEM.LASTVALUE1}'
+          priority: WARNING
+          description: CPU utilization has exceeded {$PA.CPU.UTIL.WARN}% for 5 minutes.
+          dependencies:
+          - name: 'Palo Alto: CPU {#CPU.DESCR} (#{#SNMPINDEX}): High utilization (critical)'
+            expression: min(/Palo Alto NGFW by SNMP/system.cpu.util[hrProcessorLoad.{#SNMPINDEX}],5m)>{$PA.CPU.UTIL.CRIT}
+          tags:
+          - tag: scope
+            value: performance
+      - uuid: 0d2bf34b7d4843ef86154dea11690853
+        name: 'CPU {#CPU.DESCR} (#{#SNMPINDEX}): Status'
+        type: DEPENDENT
+        key: system.cpu.status[hrDeviceStatus.{#SNMPINDEX}]
+        history: 14d
+        trends: '0'
+        description: |-
+          MIB: HOST-RESOURCES-MIB
+          Operational status of the processor device.
+        valuemap:
+          name: HOST-RESOURCES-MIB::hrDeviceStatus
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.25.3.2.1.5.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1h
+        master_item:
+          key: system.cpu.walk
+        tags:
+        - tag: component
+          value: cpu
+        - tag: processor
+          value: '{#SNMPINDEX}'
+        trigger_prototypes:
+        - uuid: f0411f2a533741e88a71c371b1744b82
+          expression: last(/Palo Alto NGFW by SNMP/system.cpu.status[hrDeviceStatus.{#SNMPINDEX}])=5
+          name: 'Palo Alto: CPU {#CPU.DESCR} (#{#SNMPINDEX}): Status is down'
+          opdata: 'Current status: {ITEM.LASTVALUE1}'
+          priority: HIGH
+          description: Processor operational status reported as down(5).
+          tags:
+          - tag: scope
+            value: availability
+      graph_prototypes:
+      - uuid: 0844536c1248445da14594e7470af8bf
+        name: 'CPU {#CPU.DESCR} (#{#SNMPINDEX}): Utilization'
+        ymin_type_1: FIXED
+        ymax_type_1: FIXED
+        graph_items:
+        - drawtype: GRADIENT_LINE
+          color: 199C0D
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: system.cpu.util[hrProcessorLoad.{#SNMPINDEX}]
+      master_item:
+        key: system.cpu.walk
+      preprocessing:
+      - type: SNMP_WALK_TO_JSON
+        parameters:
+        - '{#CPU.LOAD}'
+        - 1.3.6.1.2.1.25.3.3.1.2
+        - '0'
+        - '{#CPU.DESCR}'
+        - 1.3.6.1.2.1.25.3.2.1.3
+        - '0'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+    - uuid: bc34eb2cdfa748a29d24502be6421dc8
+      name: Memory & swap discovery
+      type: DEPENDENT
+      key: vm.memory.discovery
+      filter:
+        evaltype: AND
+        conditions:
+        - macro: '{#STORAGE.SIZE}'
+          value: ^[1-9][0-9]*$
+        - macro: '{#ALLOC.UNITS}'
+          value: ^[1-9][0-9]*$
+        - macro: '{#STORAGE.DESCR}'
+          value: '{$VM.MEMORY.MATCHES}'
+      description: Discovers Management Memory (RAM) and Swap from HOST-RESOURCES-MIB::hrStorageTable using actual hrStorageAllocationUnits.
+      item_prototypes:
+      - uuid: 15fb64403dcb479eb09b758e4e72e4be
+        name: 'Memory [{#STORAGE.DESCR}]: Total'
+        type: DEPENDENT
+        key: vm.memory.total[hrStorageSize.{#SNMPINDEX}]
+        history: 14d
+        units: B
+        description: |-
+          MIB: HOST-RESOURCES-MIB
+          Total memory/swap size in bytes (hrStorageSize * hrStorageAllocationUnits).
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.25.2.3.1.5.{#SNMPINDEX}
+          - '0'
+        - type: MULTIPLIER
+          parameters:
+          - '{#ALLOC.UNITS}'
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1h
+        master_item:
+          key: vfs.storage.walk
+        tags:
+        - tag: component
+          value: memory
+        - tag: memory
+          value: '{#STORAGE.DESCR}'
+      - uuid: 98fb9c207abe4dfe861b354028ecee51
+        name: 'Memory [{#STORAGE.DESCR}]: Used'
+        type: DEPENDENT
+        key: vm.memory.used[hrStorageUsed.{#SNMPINDEX}]
+        history: 30d
+        units: B
+        description: |-
+          MIB: HOST-RESOURCES-MIB
+          Used memory/swap size in bytes (hrStorageUsed * hrStorageAllocationUnits).
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.25.2.3.1.6.{#SNMPINDEX}
+          - '0'
+        - type: MULTIPLIER
+          parameters:
+          - '{#ALLOC.UNITS}'
+        master_item:
+          key: vfs.storage.walk
+        tags:
+        - tag: component
+          value: memory
+        - tag: memory
+          value: '{#STORAGE.DESCR}'
+      - uuid: a86ffd92d12b480ca6e3b9bc1d18eeb1
+        name: 'Memory [{#STORAGE.DESCR}]: Utilization'
+        type: CALCULATED
+        key: vm.memory.pused[{#SNMPINDEX}]
+        delay: 2m
+        history: 30d
+        value_type: FLOAT
+        units: '%'
+        params: last(//vm.memory.used[hrStorageUsed.{#SNMPINDEX}])/last(//vm.memory.total[hrStorageSize.{#SNMPINDEX}])*100
+        description: Memory or swap utilization expressed as a percentage.
+        tags:
+        - tag: component
+          value: memory
+        - tag: memory
+          value: '{#STORAGE.DESCR}'
+        trigger_prototypes:
+        - uuid: 8985a05a37f7486ca0d9016c4a9b0b64
+          expression: min(/Palo Alto NGFW by SNMP/vm.memory.pused[{#SNMPINDEX}],10m)>{$PA.MEM.UTIL.CRIT:"{#STORAGE.DESCR}"}
+          name: 'Palo Alto: Memory [{#STORAGE.DESCR}]: Critically high usage'
+          event_name: 'Palo Alto: Memory [{#STORAGE.DESCR}]: Critically high usage (>{$PA.MEM.UTIL.CRIT:"{#STORAGE.DESCR}"}%)'
+          opdata: 'Used: {ITEM.LASTVALUE1}'
+          priority: HIGH
+          description: Memory/swap utilization exceeded critical threshold for 10 minutes.
+          tags:
+          - tag: scope
+            value: capacity
+          - tag: scope
+            value: performance
+        - uuid: b7be0839bfe74ba3b6135f6393709c04
+          expression: min(/Palo Alto NGFW by SNMP/vm.memory.pused[{#SNMPINDEX}],10m)>{$PA.MEM.UTIL.WARN:"{#STORAGE.DESCR}"}
+          name: 'Palo Alto: Memory [{#STORAGE.DESCR}]: High usage'
+          event_name: 'Palo Alto: Memory [{#STORAGE.DESCR}]: High usage (>{$PA.MEM.UTIL.WARN:"{#STORAGE.DESCR}"}%)'
+          opdata: 'Used: {ITEM.LASTVALUE1}'
+          priority: WARNING
+          description: Memory/swap utilization exceeded warning threshold for 10 minutes.
+          dependencies:
+          - name: 'Palo Alto: Memory [{#STORAGE.DESCR}]: Critically high usage'
+            expression: min(/Palo Alto NGFW by SNMP/vm.memory.pused[{#SNMPINDEX}],10m)>{$PA.MEM.UTIL.CRIT:"{#STORAGE.DESCR}"}
+          tags:
+          - tag: scope
+            value: capacity
+          - tag: scope
+            value: performance
+      graph_prototypes:
+      - uuid: 0a8a468f86464a26ac7e764a8d69373d
+        name: 'Memory [{#STORAGE.DESCR}]: Usage'
+        graph_items:
+        - color: 199C0D
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: vm.memory.total[hrStorageSize.{#SNMPINDEX}]
+        - sortorder: '1'
+          drawtype: GRADIENT_LINE
+          color: 1E88E5
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: vm.memory.used[hrStorageUsed.{#SNMPINDEX}]
+      master_item:
+        key: vfs.storage.walk
+      preprocessing:
+      - type: SNMP_WALK_TO_JSON
+        parameters:
+        - '{#STORAGE.TYPE}'
+        - 1.3.6.1.2.1.25.2.3.1.2
+        - '0'
+        - '{#STORAGE.DESCR}'
+        - 1.3.6.1.2.1.25.2.3.1.3
+        - '0'
+        - '{#ALLOC.UNITS}'
+        - 1.3.6.1.2.1.25.2.3.1.4
+        - '0'
+        - '{#STORAGE.SIZE}'
+        - 1.3.6.1.2.1.25.2.3.1.5
+        - '0'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+    - uuid: 9c5ae3fa06b84050a490d698b3b70f55
+      name: Disk storage discovery
+      type: DEPENDENT
+      key: vfs.storage.discovery
+      filter:
+        evaltype: AND
+        conditions:
+        - macro: '{#STORAGE.SIZE}'
+          value: ^[1-9][0-9]*$
+        - macro: '{#ALLOC.UNITS}'
+          value: ^[1-9][0-9]*$
+        - macro: '{#STORAGE.DESCR}'
+          value: '{$VFS.STORAGE.MATCHES}'
+        - macro: '{#STORAGE.DESCR}'
+          value: '{$VFS.STORAGE.NOT_MATCHES}'
+          operator: NOT_MATCHES_REGEX
+      description: Discovers Management Memory, Swap, and disk partitions from HOST-RESOURCES-MIB::hrStorageTable using actual hrStorageAllocationUnits (accurate across VM-Series and PA-Series).
+      item_prototypes:
+      - uuid: 542cc48c40ed48099e9710b8e29e61d5
+        name: 'Storage [{#STORAGE.DESCR}]: Total space'
+        type: DEPENDENT
+        key: vfs.storage.total[hrStorageSize.{#SNMPINDEX}]
+        history: 14d
+        units: B
+        description: |-
+          MIB: HOST-RESOURCES-MIB
+          Total size in bytes (hrStorageSize * hrStorageAllocationUnits).
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.25.2.3.1.5.{#SNMPINDEX}
+          - '0'
+        - type: MULTIPLIER
+          parameters:
+          - '{#ALLOC.UNITS}'
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1h
+        master_item:
+          key: vfs.storage.walk
+        tags:
+        - tag: component
+          value: storage
+        - tag: storage
+          value: '{#STORAGE.DESCR}'
+      - uuid: 6258ae3a289a4920bc3d9f8195a42510
+        name: 'Storage [{#STORAGE.DESCR}]: Used space'
+        type: DEPENDENT
+        key: vfs.storage.used[hrStorageUsed.{#SNMPINDEX}]
+        history: 30d
+        units: B
+        description: |-
+          MIB: HOST-RESOURCES-MIB
+          Used size in bytes (hrStorageUsed * hrStorageAllocationUnits).
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.25.2.3.1.6.{#SNMPINDEX}
+          - '0'
+        - type: MULTIPLIER
+          parameters:
+          - '{#ALLOC.UNITS}'
+        master_item:
+          key: vfs.storage.walk
+        tags:
+        - tag: component
+          value: storage
+        - tag: storage
+          value: '{#STORAGE.DESCR}'
+      - uuid: bfbd1ae7b21d408eb0626944b05b6a5a
+        name: 'Storage [{#STORAGE.DESCR}]: Space utilization'
+        type: CALCULATED
+        key: vfs.storage.pused[{#SNMPINDEX}]
+        delay: 2m
+        history: 30d
+        value_type: FLOAT
+        units: '%'
+        params: last(//vfs.storage.used[hrStorageUsed.{#SNMPINDEX}])/last(//vfs.storage.total[hrStorageSize.{#SNMPINDEX}])*100
+        description: Storage or memory utilization expressed as a percentage.
+        tags:
+        - tag: component
+          value: storage
+        - tag: storage
+          value: '{#STORAGE.DESCR}'
+        trigger_prototypes:
+        - uuid: e1bb930e82784b309a8ba39fafb58b78
+          expression: min(/Palo Alto NGFW by SNMP/vfs.storage.pused[{#SNMPINDEX}],10m)>{$VFS.STORAGE.PUSED.CRIT:"{#STORAGE.DESCR}"}
+          name: 'Palo Alto: Storage [{#STORAGE.DESCR}]: Critically high usage'
+          event_name: 'Palo Alto: Storage [{#STORAGE.DESCR}]: Critically high usage (>{$VFS.STORAGE.PUSED.CRIT:"{#STORAGE.DESCR}"}%)'
+          opdata: 'Used: {ITEM.LASTVALUE1}'
+          priority: HIGH
+          description: Storage/memory usage exceeded critical threshold for 10 minutes.
+          tags:
+          - tag: scope
+            value: capacity
+        - uuid: 29c3f106b1a4412ba6fcfe0a807eb53b
+          expression: min(/Palo Alto NGFW by SNMP/vfs.storage.pused[{#SNMPINDEX}],10m)>{$VFS.STORAGE.PUSED.WARN:"{#STORAGE.DESCR}"}
+          name: 'Palo Alto: Storage [{#STORAGE.DESCR}]: High usage'
+          event_name: 'Palo Alto: Storage [{#STORAGE.DESCR}]: High usage (>{$VFS.STORAGE.PUSED.WARN:"{#STORAGE.DESCR}"}%)'
+          opdata: 'Used: {ITEM.LASTVALUE1}'
+          priority: WARNING
+          description: Storage/memory usage exceeded warning threshold for 10 minutes.
+          dependencies:
+          - name: 'Palo Alto: Storage [{#STORAGE.DESCR}]: Critically high usage'
+            expression: min(/Palo Alto NGFW by SNMP/vfs.storage.pused[{#SNMPINDEX}],10m)>{$VFS.STORAGE.PUSED.CRIT:"{#STORAGE.DESCR}"}
+          tags:
+          - tag: scope
+            value: capacity
+      graph_prototypes:
+      - uuid: 908177d98cb84ebca362706bef08f4a0
+        name: 'Storage [{#STORAGE.DESCR}]: Usage'
+        graph_items:
+        - color: 199C0D
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: vfs.storage.total[hrStorageSize.{#SNMPINDEX}]
+        - sortorder: '1'
+          drawtype: GRADIENT_LINE
+          color: F63100
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: vfs.storage.used[hrStorageUsed.{#SNMPINDEX}]
+      master_item:
+        key: vfs.storage.walk
+      preprocessing:
+      - type: SNMP_WALK_TO_JSON
+        parameters:
+        - '{#STORAGE.TYPE}'
+        - 1.3.6.1.2.1.25.2.3.1.2
+        - '0'
+        - '{#STORAGE.DESCR}'
+        - 1.3.6.1.2.1.25.2.3.1.3
+        - '0'
+        - '{#ALLOC.UNITS}'
+        - 1.3.6.1.2.1.25.2.3.1.4
+        - '0'
+        - '{#STORAGE.SIZE}'
+        - 1.3.6.1.2.1.25.2.3.1.5
+        - '0'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+    - uuid: b1c49c37d73e4674acfa81ec17e4c30a
+      name: Dataplane packet buffer discovery
+      type: DEPENDENT
+      key: pan.buffer.discovery
+      filter:
+        evaltype: AND
+        conditions:
+        - macro: '{#STORAGE.SIZE}'
+          value: ^[1-9][0-9]*$
+        - macro: '{#STORAGE.DESCR}'
+          value: .*(Packet|Buffer|Descriptor|Work Queue).*
+      description: Discovers PAN-OS Dataplane Packet Buffers, Packet Descriptors, and Work Queues from HOST-RESOURCES-MIB::hrStorageTable.
+      item_prototypes:
+      - uuid: 1b5b0f5f851444818aa166f3f6ae9f3f
+        name: 'Dataplane [{#STORAGE.DESCR}]: Total'
+        type: DEPENDENT
+        key: pan.buffer.total[hrStorageSize.{#SNMPINDEX}]
+        history: 14d
+        description: Total capacity of dataplane packet buffer/descriptor pool.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.25.2.3.1.5.{#SNMPINDEX}
+          - '0'
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1h
+        master_item:
+          key: vfs.storage.walk
+        tags:
+        - tag: component
+          value: dataplane
+        - tag: buffer
+          value: '{#STORAGE.DESCR}'
+      - uuid: d7b2193ece8b4307ab10b195b7950afb
+        name: 'Dataplane [{#STORAGE.DESCR}]: Used'
+        type: DEPENDENT
+        key: pan.buffer.used[hrStorageUsed.{#SNMPINDEX}]
+        history: 30d
+        description: Currently used count of dataplane packet buffers/descriptors.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.25.2.3.1.6.{#SNMPINDEX}
+          - '0'
+        master_item:
+          key: vfs.storage.walk
+        tags:
+        - tag: component
+          value: dataplane
+        - tag: buffer
+          value: '{#STORAGE.DESCR}'
+      - uuid: 07327883a1b1409fb59e8dd318bfad34
+        name: 'Dataplane [{#STORAGE.DESCR}]: Utilization'
+        type: CALCULATED
+        key: pan.buffer.pused[{#SNMPINDEX}]
+        delay: 2m
+        history: 30d
+        value_type: FLOAT
+        units: '%'
+        params: last(//pan.buffer.used[hrStorageUsed.{#SNMPINDEX}])/last(//pan.buffer.total[hrStorageSize.{#SNMPINDEX}])*100
+        description: Dataplane packet buffer/descriptor utilization percentage.
+        tags:
+        - tag: component
+          value: dataplane
+        - tag: buffer
+          value: '{#STORAGE.DESCR}'
+        trigger_prototypes:
+        - uuid: 9f7e2390d7f1431d88f67f1b57058a57
+          expression: min(/Palo Alto NGFW by SNMP/pan.buffer.pused[{#SNMPINDEX}],5m)>{$PA.BUFFER.UTIL.CRIT}
+          name: 'Palo Alto: Dataplane [{#STORAGE.DESCR}]: Critically high utilization'
+          event_name: 'Palo Alto: Dataplane [{#STORAGE.DESCR}]: Critically high utilization (>{$PA.BUFFER.UTIL.CRIT}%)'
+          opdata: 'Utilization: {ITEM.LASTVALUE1}'
+          priority: HIGH
+          description: Dataplane buffer/descriptor exhaustion can cause severe packet drops.
+          tags:
+          - tag: scope
+            value: capacity
+          - tag: scope
+            value: performance
+        - uuid: 040561cb9e0c48b8a37a33ec16fa65a0
+          expression: min(/Palo Alto NGFW by SNMP/pan.buffer.pused[{#SNMPINDEX}],5m)>{$PA.BUFFER.UTIL.WARN}
+          name: 'Palo Alto: Dataplane [{#STORAGE.DESCR}]: High utilization'
+          event_name: 'Palo Alto: Dataplane [{#STORAGE.DESCR}]: High utilization (>{$PA.BUFFER.UTIL.WARN}%)'
+          opdata: 'Utilization: {ITEM.LASTVALUE1}'
+          priority: WARNING
+          description: Dataplane buffer/descriptor utilization is elevated.
+          dependencies:
+          - name: 'Palo Alto: Dataplane [{#STORAGE.DESCR}]: Critically high utilization'
+            expression: min(/Palo Alto NGFW by SNMP/pan.buffer.pused[{#SNMPINDEX}],5m)>{$PA.BUFFER.UTIL.CRIT}
+          tags:
+          - tag: scope
+            value: capacity
+          - tag: scope
+            value: performance
+      graph_prototypes:
+      - uuid: 98f8c90351a5449ebf9e290eed285c89
+        name: 'Dataplane [{#STORAGE.DESCR}]: Utilization'
+        ymin_type_1: FIXED
+        ymax_type_1: FIXED
+        graph_items:
+        - drawtype: GRADIENT_LINE
+          color: F7941D
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: pan.buffer.pused[{#SNMPINDEX}]
+      master_item:
+        key: vfs.storage.walk
+      preprocessing:
+      - type: SNMP_WALK_TO_JSON
+        parameters:
+        - '{#STORAGE.DESCR}'
+        - 1.3.6.1.2.1.25.2.3.1.3
+        - '0'
+        - '{#STORAGE.SIZE}'
+        - 1.3.6.1.2.1.25.2.3.1.5
+        - '0'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+    - uuid: f080d139a8c341bc812f19ccb0555b82
+      name: Network interfaces discovery
+      type: DEPENDENT
+      key: net.if.discovery
+      filter:
+        evaltype: AND
+        conditions:
+        - macro: '{#IFADMINSTATUS}'
+          value: '{$NET.IF.IFADMINSTATUS.MATCHES}'
+        - macro: '{#IFADMINSTATUS}'
+          value: '{$NET.IF.IFADMINSTATUS.NOT_MATCHES}'
+          operator: NOT_MATCHES_REGEX
+        - macro: '{#IFNAME}'
+          value: '{$NET.IF.IFNAME.MATCHES}'
+        - macro: '{#IFNAME}'
+          value: '{$NET.IF.IFNAME.NOT_MATCHES}'
+          operator: NOT_MATCHES_REGEX
+        - macro: '{#IFOPERSTATUS}'
+          value: '{$NET.IF.IFOPERSTATUS.MATCHES}'
+        - macro: '{#IFOPERSTATUS}'
+          value: '{$NET.IF.IFOPERSTATUS.NOT_MATCHES}'
+          operator: NOT_MATCHES_REGEX
+        - macro: '{#IFTYPE}'
+          value: '{$NET.IF.IFTYPE.MATCHES}'
+        - macro: '{#IFTYPE}'
+          value: '{$NET.IF.IFTYPE.NOT_MATCHES}'
+          operator: NOT_MATCHES_REGEX
+      description: Discovers network interfaces (ethernet, ae, tunnel, vlan, loopback, mgmt) via IF-MIB 64-bit counters.
+      item_prototypes:
+      - uuid: 7c9f766456384788958421cb8c14ce56
+        name: 'Interface {#IFNAME}({#IFALIAS}): Administrative status'
+        type: DEPENDENT
+        key: net.if.adminstatus[ifAdminStatus.{#SNMPINDEX}]
+        history: 14d
+        trends: '0'
+        description: |-
+          MIB: IF-MIB
+          Desired administrative state of the interface.
+        valuemap:
+          name: IF-MIB::ifAdminStatus
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.2.2.1.7.{#SNMPINDEX}
+          - '0'
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1h
+        master_item:
+          key: net.if.walk
+        tags:
+        - tag: component
+          value: network
+        - tag: interface
+          value: '{#IFNAME}'
+        - tag: description
+          value: '{#IFALIAS}'
+      - uuid: 28f9adddaf444082a65c68f9e67f1388
+        name: 'Interface {#IFNAME}({#IFALIAS}): Operational status'
+        type: DEPENDENT
+        key: net.if.status[ifOperStatus.{#SNMPINDEX}]
+        history: 14d
+        trends: '0'
+        description: |-
+          MIB: IF-MIB
+          Current operational state of the interface.
+        valuemap:
+          name: IF-MIB::ifOperStatus
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.2.2.1.8.{#SNMPINDEX}
+          - '0'
+        master_item:
+          key: net.if.walk
+        tags:
+        - tag: component
+          value: network
+        - tag: interface
+          value: '{#IFNAME}'
+        - tag: description
+          value: '{#IFALIAS}'
+      - uuid: 19fd02b4034746a98343df823ea6183a
+        name: 'Interface {#IFNAME}({#IFALIAS}): Bits received'
+        type: DEPENDENT
+        key: net.if.in[ifHCInOctets.{#SNMPINDEX}]
+        history: 30d
+        units: bps
+        description: |-
+          MIB: IF-MIB
+          64-bit inbound traffic rate (ifHCInOctets).
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.31.1.1.1.6.{#SNMPINDEX}
+          - '0'
+        - type: CHANGE_PER_SECOND
+        - type: MULTIPLIER
+          parameters:
+          - '8'
+        master_item:
+          key: net.if.walk
+        tags:
+        - tag: component
+          value: network
+        - tag: interface
+          value: '{#IFNAME}'
+        - tag: description
+          value: '{#IFALIAS}'
+      - uuid: 6639a843ac4a40c6b717c9f68f9a36b0
+        name: 'Interface {#IFNAME}({#IFALIAS}): Bits sent'
+        type: DEPENDENT
+        key: net.if.out[ifHCOutOctets.{#SNMPINDEX}]
+        history: 30d
+        units: bps
+        description: |-
+          MIB: IF-MIB
+          64-bit outbound traffic rate (ifHCOutOctets).
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.31.1.1.1.10.{#SNMPINDEX}
+          - '0'
+        - type: CHANGE_PER_SECOND
+        - type: MULTIPLIER
+          parameters:
+          - '8'
+        master_item:
+          key: net.if.walk
+        tags:
+        - tag: component
+          value: network
+        - tag: interface
+          value: '{#IFNAME}'
+        - tag: description
+          value: '{#IFALIAS}'
+      - uuid: 0a7ea452dddd48dc9ff298f8ef504681
+        name: 'Interface {#IFNAME}({#IFALIAS}): Inbound packets with errors'
+        type: DEPENDENT
+        key: net.if.in.errors[ifInErrors.{#SNMPINDEX}]
+        history: 14d
+        value_type: FLOAT
+        units: pps
+        description: |-
+          MIB: IF-MIB
+          Inbound packets containing errors per second.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.2.2.1.14.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        - type: CHANGE_PER_SECOND
+        master_item:
+          key: net.if.walk
+        tags:
+        - tag: component
+          value: network
+        - tag: interface
+          value: '{#IFNAME}'
+        - tag: description
+          value: '{#IFALIAS}'
+      - uuid: ab7b3274ef1e440b847229754c078166
+        name: 'Interface {#IFNAME}({#IFALIAS}): Outbound packets with errors'
+        type: DEPENDENT
+        key: net.if.out.errors[ifOutErrors.{#SNMPINDEX}]
+        history: 14d
+        value_type: FLOAT
+        units: pps
+        description: |-
+          MIB: IF-MIB
+          Outbound packets containing errors per second.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.2.2.1.20.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        - type: CHANGE_PER_SECOND
+        master_item:
+          key: net.if.walk
+        tags:
+        - tag: component
+          value: network
+        - tag: interface
+          value: '{#IFNAME}'
+        - tag: description
+          value: '{#IFALIAS}'
+      - uuid: 36779b20129b405590a18325ecef4876
+        name: 'Interface {#IFNAME}({#IFALIAS}): Inbound packets discarded'
+        type: DEPENDENT
+        key: net.if.in.discards[ifInDiscards.{#SNMPINDEX}]
+        history: 14d
+        value_type: FLOAT
+        units: pps
+        description: |-
+          MIB: IF-MIB
+          Inbound packets discarded per second.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.2.2.1.13.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        - type: CHANGE_PER_SECOND
+        master_item:
+          key: net.if.walk
+        tags:
+        - tag: component
+          value: network
+        - tag: interface
+          value: '{#IFNAME}'
+        - tag: description
+          value: '{#IFALIAS}'
+      - uuid: 9656e5836bed4745bc2ffe65aa4bca0f
+        name: 'Interface {#IFNAME}({#IFALIAS}): Outbound packets discarded'
+        type: DEPENDENT
+        key: net.if.out.discards[ifOutDiscards.{#SNMPINDEX}]
+        history: 14d
+        value_type: FLOAT
+        units: pps
+        description: |-
+          MIB: IF-MIB
+          Outbound packets discarded per second.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.2.2.1.19.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        - type: CHANGE_PER_SECOND
+        master_item:
+          key: net.if.walk
+        tags:
+        - tag: component
+          value: network
+        - tag: interface
+          value: '{#IFNAME}'
+        - tag: description
+          value: '{#IFALIAS}'
+      - uuid: ebd3cf47bb1d4ecf870d438efb01f54d
+        name: 'Interface {#IFNAME}({#IFALIAS}): Speed'
+        type: DEPENDENT
+        key: net.if.speed[ifHighSpeed.{#SNMPINDEX}]
+        history: 14d
+        units: bps
+        description: |-
+          MIB: IF-MIB
+          Current interface bandwidth estimate in bits per second (ifHighSpeed * 1,000,000).
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.31.1.1.1.15.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        - type: MULTIPLIER
+          parameters:
+          - '1000000'
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1h
+        master_item:
+          key: net.if.walk
+        tags:
+        - tag: component
+          value: network
+        - tag: interface
+          value: '{#IFNAME}'
+        - tag: description
+          value: '{#IFALIAS}'
+      - uuid: d5813e73b384441dadb398d8ad41b16a
+        name: 'Interface {#IFNAME}({#IFALIAS}): Interface type'
+        type: DEPENDENT
+        key: net.if.type[ifType.{#SNMPINDEX}]
+        history: 14d
+        trends: '0'
+        description: |-
+          MIB: IF-MIB
+          IANA interface type.
+        valuemap:
+          name: IF-MIB::ifType
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.2.2.1.3.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1d
+        master_item:
+          key: net.if.walk
+        tags:
+        - tag: component
+          value: network
+        - tag: interface
+          value: '{#IFNAME}'
+        - tag: description
+          value: '{#IFALIAS}'
+      trigger_prototypes:
+      - uuid: 31ae77428bee44328162b1201ae2d879
+        expression: '{$IFCONTROL:"{#IFNAME}"}=1 and last(/Palo Alto NGFW by SNMP/net.if.adminstatus[ifAdminStatus.{#SNMPINDEX}])=1 and last(/Palo Alto NGFW by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}])=2 and (last(/Palo Alto NGFW by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}],#1)<>last(/Palo Alto NGFW by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}],#2)) and ({$PA.HA.SUPPRESS_IF_PASSIVE}=0 or last(/Palo Alto NGFW by SNMP/pan.ha.state[panSysHAState.0])<>"passive")'
+        recovery_mode: RECOVERY_EXPRESSION
+        recovery_expression: last(/Palo Alto NGFW by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}])<>2 or last(/Palo Alto NGFW by SNMP/net.if.adminstatus[ifAdminStatus.{#SNMPINDEX}])<>1 or {$IFCONTROL:"{#IFNAME}"}=0
+        name: 'Palo Alto: Interface {#IFNAME}({#IFALIAS}): Link down'
+        opdata: 'Admin: {ITEM.LASTVALUE1}, Oper: {ITEM.LASTVALUE2}'
+        priority: AVERAGE
+        description: Fires when an administratively up interface transitions to operationally down. Automatically suppressed on passive HA peers when {$PA.HA.SUPPRESS_IF_PASSIVE}=1. Override {$IFCONTROL:"{#IFNAME}"}=0 to mute specific interfaces.
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: 2d58df12387f4c298408adc577b9c93d
+        expression: (avg(/Palo Alto NGFW by SNMP/net.if.in[ifHCInOctets.{#SNMPINDEX}],15m)>({$IF.UTIL.MAX:"{#IFNAME}"}/100)*last(/Palo Alto NGFW by SNMP/net.if.speed[ifHighSpeed.{#SNMPINDEX}]) or avg(/Palo Alto NGFW by SNMP/net.if.out[ifHCOutOctets.{#SNMPINDEX}],15m)>({$IF.UTIL.MAX:"{#IFNAME}"}/100)*last(/Palo Alto NGFW by SNMP/net.if.speed[ifHighSpeed.{#SNMPINDEX}])) and last(/Palo Alto NGFW by SNMP/net.if.speed[ifHighSpeed.{#SNMPINDEX}])>0
+        recovery_mode: RECOVERY_EXPRESSION
+        recovery_expression: avg(/Palo Alto NGFW by SNMP/net.if.in[ifHCInOctets.{#SNMPINDEX}],15m)<(({$IF.UTIL.MAX:"{#IFNAME}"}-3)/100)*last(/Palo Alto NGFW by SNMP/net.if.speed[ifHighSpeed.{#SNMPINDEX}]) and avg(/Palo Alto NGFW by SNMP/net.if.out[ifHCOutOctets.{#SNMPINDEX}],15m)<(({$IF.UTIL.MAX:"{#IFNAME}"}-3)/100)*last(/Palo Alto NGFW by SNMP/net.if.speed[ifHighSpeed.{#SNMPINDEX}])
+        name: 'Palo Alto: Interface {#IFNAME}({#IFALIAS}): High bandwidth usage'
+        event_name: 'Palo Alto: Interface {#IFNAME}({#IFALIAS}): High bandwidth usage (>{$IF.UTIL.MAX:"{#IFNAME}"}%)'
+        opdata: 'In: {ITEM.LASTVALUE1}, Out: {ITEM.LASTVALUE3}, Speed: {ITEM.LASTVALUE2}'
+        priority: WARNING
+        description: Interface utilization is close to its maximum reported bandwidth.
+        manual_close: 'YES'
+        dependencies:
+        - name: 'Palo Alto: Interface {#IFNAME}({#IFALIAS}): Link down'
+          expression: '{$IFCONTROL:"{#IFNAME}"}=1 and last(/Palo Alto NGFW by SNMP/net.if.adminstatus[ifAdminStatus.{#SNMPINDEX}])=1 and last(/Palo Alto NGFW by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}])=2 and (last(/Palo Alto NGFW by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}],#1)<>last(/Palo Alto NGFW by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}],#2)) and ({$PA.HA.SUPPRESS_IF_PASSIVE}=0 or last(/Palo Alto NGFW by SNMP/pan.ha.state[panSysHAState.0])<>"passive")'
+          recovery_expression: last(/Palo Alto NGFW by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}])<>2 or last(/Palo Alto NGFW by SNMP/net.if.adminstatus[ifAdminStatus.{#SNMPINDEX}])<>1 or {$IFCONTROL:"{#IFNAME}"}=0
+        tags:
+        - tag: scope
+          value: performance
+      - uuid: 6279fbafefb944f6ba043184b9e833bd
+        expression: min(/Palo Alto NGFW by SNMP/net.if.in.errors[ifInErrors.{#SNMPINDEX}],5m)>{$IF.ERRORS.WARN:"{#IFNAME}"} or min(/Palo Alto NGFW by SNMP/net.if.out.errors[ifOutErrors.{#SNMPINDEX}],5m)>{$IF.ERRORS.WARN:"{#IFNAME}"}
+        recovery_mode: RECOVERY_EXPRESSION
+        recovery_expression: max(/Palo Alto NGFW by SNMP/net.if.in.errors[ifInErrors.{#SNMPINDEX}],5m)<{$IF.ERRORS.WARN:"{#IFNAME}"}*0.8 and max(/Palo Alto NGFW by SNMP/net.if.out.errors[ifOutErrors.{#SNMPINDEX}],5m)<{$IF.ERRORS.WARN:"{#IFNAME}"}*0.8
+        name: 'Palo Alto: Interface {#IFNAME}({#IFALIAS}): High error rate'
+        event_name: 'Palo Alto: Interface {#IFNAME}({#IFALIAS}): High error rate (>{$IF.ERRORS.WARN:"{#IFNAME}"} for 5m)'
+        opdata: 'In errors: {ITEM.LASTVALUE1}, Out errors: {ITEM.LASTVALUE2}'
+        priority: WARNING
+        description: High packet error rate detected on interface.
+        manual_close: 'YES'
+        dependencies:
+        - name: 'Palo Alto: Interface {#IFNAME}({#IFALIAS}): Link down'
+          expression: '{$IFCONTROL:"{#IFNAME}"}=1 and last(/Palo Alto NGFW by SNMP/net.if.adminstatus[ifAdminStatus.{#SNMPINDEX}])=1 and last(/Palo Alto NGFW by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}])=2 and (last(/Palo Alto NGFW by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}],#1)<>last(/Palo Alto NGFW by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}],#2)) and ({$PA.HA.SUPPRESS_IF_PASSIVE}=0 or last(/Palo Alto NGFW by SNMP/pan.ha.state[panSysHAState.0])<>"passive")'
+          recovery_expression: last(/Palo Alto NGFW by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}])<>2 or last(/Palo Alto NGFW by SNMP/net.if.adminstatus[ifAdminStatus.{#SNMPINDEX}])<>1 or {$IFCONTROL:"{#IFNAME}"}=0
+        tags:
+        - tag: scope
+          value: availability
+        - tag: scope
+          value: performance
+      graph_prototypes:
+      - uuid: 5125a925e24f4bac9e850b7ee737d8e6
+        name: 'Interface {#IFNAME}({#IFALIAS}): Network traffic'
+        graph_items:
+        - drawtype: GRADIENT_LINE
+          color: 199C0D
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: net.if.in[ifHCInOctets.{#SNMPINDEX}]
+        - sortorder: '1'
+          drawtype: BOLD_LINE
+          color: 1E88E5
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: net.if.out[ifHCOutOctets.{#SNMPINDEX}]
+        - sortorder: '2'
+          color: F63100
+          yaxisside: RIGHT
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: net.if.in.errors[ifInErrors.{#SNMPINDEX}]
+        - sortorder: '3'
+          color: F7941D
+          yaxisside: RIGHT
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: net.if.out.errors[ifOutErrors.{#SNMPINDEX}]
+        - sortorder: '4'
+          color: FC6EA3
+          yaxisside: RIGHT
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: net.if.in.discards[ifInDiscards.{#SNMPINDEX}]
+        - sortorder: '5'
+          color: 6C59DC
+          yaxisside: RIGHT
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: net.if.out.discards[ifOutDiscards.{#SNMPINDEX}]
+      master_item:
+        key: net.if.walk
+      preprocessing:
+      - type: SNMP_WALK_TO_JSON
+        parameters:
+        - '{#IFOPERSTATUS}'
+        - 1.3.6.1.2.1.2.2.1.8
+        - '0'
+        - '{#IFADMINSTATUS}'
+        - 1.3.6.1.2.1.2.2.1.7
+        - '0'
+        - '{#IFALIAS}'
+        - 1.3.6.1.2.1.31.1.1.1.18
+        - '0'
+        - '{#IFNAME}'
+        - 1.3.6.1.2.1.31.1.1.1.1
+        - '0'
+        - '{#IFDESCR}'
+        - 1.3.6.1.2.1.2.2.1.2
+        - '0'
+        - '{#IFTYPE}'
+        - 1.3.6.1.2.1.2.2.1.3
+        - '0'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+    - uuid: cbd76f395890415fb61214c6cfa99387
+      name: Virtual system (VSYS) discovery
+      type: DEPENDENT
+      key: pan.vsys.discovery
+      description: Discovers Virtual Systems (VSYS) from PAN-COMMON-MIB::panVsysTable.
+      item_prototypes:
+      - uuid: 79ed359baeda41c0bcaf40c9c3c1abd1
+        name: 'VSYS {#VSYS.NAME} (ID {#VSYS.ID}): Session utilization'
+        type: DEPENDENT
+        key: pan.vsys.session.util[panVsysSessionUtilizationPct.{#SNMPINDEX}]
+        history: 30d
+        value_type: FLOAT
+        units: '%'
+        description: |-
+          MIB: PAN-COMMON-MIB
+          VSYS session utilization percentage (if session limit is configured).
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.4.1.25461.2.1.2.3.9.1.3.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: pan.vsys.walk
+        tags:
+        - tag: component
+          value: vsys
+        - tag: vsys
+          value: '{#VSYS.NAME}'
+        trigger_prototypes:
+        - uuid: 9bde7558d68549fa9a4275aee0c83912
+          expression: min(/Palo Alto NGFW by SNMP/pan.vsys.session.util[panVsysSessionUtilizationPct.{#SNMPINDEX}],5m)>{$PA.VSYS.SESSION.UTIL.WARN}
+          name: 'Palo Alto: VSYS {#VSYS.NAME}: High session utilization'
+          event_name: 'Palo Alto: VSYS {#VSYS.NAME}: High session utilization (>{$PA.VSYS.SESSION.UTIL.WARN}%)'
+          opdata: 'Utilization: {ITEM.LASTVALUE1}'
+          priority: WARNING
+          description: Virtual system session utilization exceeded {$PA.VSYS.SESSION.UTIL.WARN}% for 5 minutes.
+          tags:
+          - tag: scope
+            value: capacity
+          - tag: scope
+            value: performance
+      - uuid: fb924ab167804611b2b65950b8130b22
+        name: 'VSYS {#VSYS.NAME} (ID {#VSYS.ID}): Active sessions'
+        type: DEPENDENT
+        key: pan.vsys.session.active[panVsysActiveSessions.{#SNMPINDEX}]
+        history: 30d
+        description: |-
+          MIB: PAN-COMMON-MIB
+          Active sessions on this virtual system.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.4.1.25461.2.1.2.3.9.1.4.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: pan.vsys.walk
+        tags:
+        - tag: component
+          value: vsys
+        - tag: vsys
+          value: '{#VSYS.NAME}'
+      - uuid: a67cdf07c442431298100dce647ff850
+        name: 'VSYS {#VSYS.NAME} (ID {#VSYS.ID}): Maximum sessions'
+        type: DEPENDENT
+        key: pan.vsys.session.max[panVsysMaxSessions.{#SNMPINDEX}]
+        history: 14d
+        description: |-
+          MIB: PAN-COMMON-MIB
+          Maximum session limit configured on this virtual system (0 if unlimited).
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.4.1.25461.2.1.2.3.9.1.5.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1h
+        master_item:
+          key: pan.vsys.walk
+        tags:
+        - tag: component
+          value: vsys
+        - tag: vsys
+          value: '{#VSYS.NAME}'
+      - uuid: e5c791df5d474e97bf6713a1e09d804c
+        name: 'VSYS {#VSYS.NAME} (ID {#VSYS.ID}): Active TCP CPS'
+        type: DEPENDENT
+        key: pan.vsys.cps.tcp[panVsysActiveTcpCps.{#SNMPINDEX}]
+        history: 30d
+        units: cps
+        description: |-
+          MIB: PAN-COMMON-MIB
+          Active TCP connections per second for this VSYS.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.4.1.25461.2.1.2.3.9.1.6.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: pan.vsys.walk
+        tags:
+        - tag: component
+          value: vsys
+        - tag: vsys
+          value: '{#VSYS.NAME}'
+      - uuid: 4114ca9b181a4b729d57b49ad0a1c910
+        name: 'VSYS {#VSYS.NAME} (ID {#VSYS.ID}): Active UDP CPS'
+        type: DEPENDENT
+        key: pan.vsys.cps.udp[panVsysActiveUdpCps.{#SNMPINDEX}]
+        history: 30d
+        units: cps
+        description: |-
+          MIB: PAN-COMMON-MIB
+          Active UDP connections per second for this VSYS.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.4.1.25461.2.1.2.3.9.1.7.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: pan.vsys.walk
+        tags:
+        - tag: component
+          value: vsys
+        - tag: vsys
+          value: '{#VSYS.NAME}'
+      - uuid: ad10130ff2704cecbd1f5d9fafc19353
+        name: 'VSYS {#VSYS.NAME} (ID {#VSYS.ID}): Active Other IP CPS'
+        type: DEPENDENT
+        key: pan.vsys.cps.other[panVsysActiveOtherIpCps.{#SNMPINDEX}]
+        history: 30d
+        units: cps
+        description: |-
+          MIB: PAN-COMMON-MIB
+          Active Other IP connections per second for this VSYS.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.4.1.25461.2.1.2.3.9.1.8.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: pan.vsys.walk
+        tags:
+        - tag: component
+          value: vsys
+        - tag: vsys
+          value: '{#VSYS.NAME}'
+      graph_prototypes:
+      - uuid: ed4ccdfbcc46407c89c3eda805ee75d6
+        name: 'VSYS {#VSYS.NAME}: Active sessions'
+        graph_items:
+        - drawtype: GRADIENT_LINE
+          color: 1E88E5
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: pan.vsys.session.active[panVsysActiveSessions.{#SNMPINDEX}]
+      - uuid: 8cc854ddb50f4b9785de5ba6cc701fc3
+        name: 'VSYS {#VSYS.NAME}: Connections per second (CPS)'
+        graph_items:
+        - drawtype: GRADIENT_LINE
+          color: 199C0D
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: pan.vsys.cps.tcp[panVsysActiveTcpCps.{#SNMPINDEX}]
+        - sortorder: '1'
+          drawtype: BOLD_LINE
+          color: 1E88E5
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: pan.vsys.cps.udp[panVsysActiveUdpCps.{#SNMPINDEX}]
+        - sortorder: '2'
+          color: F7941D
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: pan.vsys.cps.other[panVsysActiveOtherIpCps.{#SNMPINDEX}]
+      master_item:
+        key: pan.vsys.walk
+      preprocessing:
+      - type: SNMP_WALK_TO_JSON
+        parameters:
+        - '{#VSYS.ID}'
+        - 1.3.6.1.4.1.25461.2.1.2.3.9.1.1
+        - '0'
+        - '{#VSYS.NAME}'
+        - 1.3.6.1.4.1.25461.2.1.2.3.9.1.2
+        - '0'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+    - uuid: c4ad320ac7564ce09bf039199a86b5cd
+      name: Security zone CPS discovery
+      type: DEPENDENT
+      key: pan.zone.discovery
+      description: Discovers active TCP, UDP, and Other IP Connections Per Second per security zone (PAN-COMMON-MIB::panZoneTable).
+      item_prototypes:
+      - uuid: 4d420d05a2884fcb832d27488dda6512
+        name: 'Zone {#ZONE.NAME}: Active TCP CPS'
+        type: DEPENDENT
+        key: pan.zone.cps.tcp[panZoneActiveTcpCps.{#SNMPINDEX}]
+        history: 14d
+        units: cps
+        description: |-
+          MIB: PAN-COMMON-MIB
+          Active TCP connections per second for this security zone.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.4.1.25461.2.1.2.3.10.1.2.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: pan.zone.walk
+        tags:
+        - tag: component
+          value: zone
+        - tag: zone
+          value: '{#ZONE.NAME}'
+      - uuid: 4eff7c1b0a784262b7dc4e46edde3c1f
+        name: 'Zone {#ZONE.NAME}: Active UDP CPS'
+        type: DEPENDENT
+        key: pan.zone.cps.udp[panZoneActiveUdpCps.{#SNMPINDEX}]
+        history: 14d
+        units: cps
+        description: |-
+          MIB: PAN-COMMON-MIB
+          Active UDP connections per second for this security zone.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.4.1.25461.2.1.2.3.10.1.3.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: pan.zone.walk
+        tags:
+        - tag: component
+          value: zone
+        - tag: zone
+          value: '{#ZONE.NAME}'
+      - uuid: 7134163a32e846ad9efde58004f52347
+        name: 'Zone {#ZONE.NAME}: Active Other IP CPS'
+        type: DEPENDENT
+        key: pan.zone.cps.other[panZoneActiveOtherIpCps.{#SNMPINDEX}]
+        history: 14d
+        units: cps
+        description: |-
+          MIB: PAN-COMMON-MIB
+          Active Other IP connections per second for this security zone.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.4.1.25461.2.1.2.3.10.1.4.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: pan.zone.walk
+        tags:
+        - tag: component
+          value: zone
+        - tag: zone
+          value: '{#ZONE.NAME}'
+      graph_prototypes:
+      - uuid: 1317aa49e8014a058e439fd55fef758f
+        name: 'Zone {#ZONE.NAME}: Connections per second (CPS)'
+        graph_items:
+        - drawtype: GRADIENT_LINE
+          color: 199C0D
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: pan.zone.cps.tcp[panZoneActiveTcpCps.{#SNMPINDEX}]
+        - sortorder: '1'
+          drawtype: BOLD_LINE
+          color: 1E88E5
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: pan.zone.cps.udp[panZoneActiveUdpCps.{#SNMPINDEX}]
+        - sortorder: '2'
+          color: F7941D
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: pan.zone.cps.other[panZoneActiveOtherIpCps.{#SNMPINDEX}]
+      master_item:
+        key: pan.zone.walk
+      preprocessing:
+      - type: SNMP_WALK_TO_JSON
+        parameters:
+        - '{#ZONE.NAME}'
+        - 1.3.6.1.4.1.25461.2.1.2.3.10.1.1
+        - '0'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+    - uuid: 81d89272829a404991a9982a77f81f84
+      name: Hardware temperature sensor discovery
+      type: DEPENDENT
+      key: hw.temp.discovery
+      filter:
+        evaltype: AND
+        conditions:
+        - macro: '{#SENSOR.TYPE}'
+          value: ^8$
+      description: Discovers physical temperature sensors (entPhySensorType = celsius(8)) from ENTITY-SENSOR-MIB. Yields 0 items cleanly on VM-Series (e.g. VM-300) and automatically monitors all thermal sensors on PA-Series hardware.
+      item_prototypes:
+      - uuid: a3d15db0dc694bfeade5102d0439bc46
+        name: 'Temperature [{#SENSOR.DESCR}]: Value'
+        type: DEPENDENT
+        key: sensor.temp.value[entPhySensorValue.{#SNMPINDEX}]
+        history: 30d
+        value_type: FLOAT
+        units: °C
+        description: |-
+          MIB: ENTITY-SENSOR-MIB
+          Measured temperature in degrees Celsius.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.99.1.1.1.4.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: hw.sensor.walk
+        tags:
+        - tag: component
+          value: temperature
+        - tag: sensor
+          value: '{#SENSOR.DESCR}'
+        trigger_prototypes:
+        - uuid: 75d86e38adbd46ddaefbe03d6b455bda
+          expression: avg(/Palo Alto NGFW by SNMP/sensor.temp.value[entPhySensorValue.{#SNMPINDEX}],5m)>{$PA.TEMP.CRIT:"{#SENSOR.DESCR}"}
+          name: 'Palo Alto: Temperature [{#SENSOR.DESCR}]: Above critical threshold'
+          event_name: 'Palo Alto: Temperature [{#SENSOR.DESCR}]: Above critical threshold (>{$PA.TEMP.CRIT:"{#SENSOR.DESCR}"}°C)'
+          opdata: 'Current temperature: {ITEM.LASTVALUE1}'
+          priority: HIGH
+          description: Hardware sensor temperature exceeded critical threshold.
+          tags:
+          - tag: scope
+            value: availability
+          - tag: scope
+            value: performance
+        - uuid: c10e27471e204aa0bd15f8104f12d579
+          expression: avg(/Palo Alto NGFW by SNMP/sensor.temp.value[entPhySensorValue.{#SNMPINDEX}],5m)>{$PA.TEMP.WARN:"{#SENSOR.DESCR}"}
+          name: 'Palo Alto: Temperature [{#SENSOR.DESCR}]: Above warning threshold'
+          event_name: 'Palo Alto: Temperature [{#SENSOR.DESCR}]: Above warning threshold (>{$PA.TEMP.WARN:"{#SENSOR.DESCR}"}°C)'
+          opdata: 'Current temperature: {ITEM.LASTVALUE1}'
+          priority: WARNING
+          description: Hardware sensor temperature exceeded warning threshold.
+          dependencies:
+          - name: 'Palo Alto: Temperature [{#SENSOR.DESCR}]: Above critical threshold'
+            expression: avg(/Palo Alto NGFW by SNMP/sensor.temp.value[entPhySensorValue.{#SNMPINDEX}],5m)>{$PA.TEMP.CRIT:"{#SENSOR.DESCR}"}
+          tags:
+          - tag: scope
+            value: availability
+          - tag: scope
+            value: performance
+      - uuid: 6f64296365d24d9c9dea96526d0eeb4f
+        name: 'Temperature [{#SENSOR.DESCR}]: Operational status'
+        type: DEPENDENT
+        key: sensor.temp.status[entPhySensorOperStatus.{#SNMPINDEX}]
+        history: 14d
+        trends: '0'
+        description: |-
+          MIB: ENTITY-SENSOR-MIB
+          Operational status of the temperature sensor.
+        valuemap:
+          name: ENTITY-SENSOR-MIB::EntitySensorStatus
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.99.1.1.1.5.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1h
+        master_item:
+          key: hw.sensor.walk
+        tags:
+        - tag: component
+          value: temperature
+        - tag: sensor
+          value: '{#SENSOR.DESCR}'
+        trigger_prototypes:
+        - uuid: 6a327a1e619d4869a3e981de6a94d28d
+          expression: last(/Palo Alto NGFW by SNMP/sensor.temp.status[entPhySensorOperStatus.{#SNMPINDEX}])<>1
+          name: 'Palo Alto: Temperature [{#SENSOR.DESCR}]: Sensor status is not OK'
+          opdata: 'Current status: {ITEM.LASTVALUE1}'
+          priority: AVERAGE
+          description: Temperature sensor operational status is not ok(1).
+          tags:
+          - tag: scope
+            value: availability
+      graph_prototypes:
+      - uuid: de9059d9bb8a4b8faf4cdfdedf132fac
+        name: 'Temperature sensor [{#SENSOR.DESCR}]: Temperature'
+        graph_items:
+        - drawtype: GRADIENT_LINE
+          color: F63100
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: sensor.temp.value[entPhySensorValue.{#SNMPINDEX}]
+      master_item:
+        key: hw.sensor.walk
+      preprocessing:
+      - type: SNMP_WALK_TO_JSON
+        parameters:
+        - '{#SENSOR.TYPE}'
+        - 1.3.6.1.2.1.99.1.1.1.1
+        - '0'
+        - '{#SENSOR.DESCR}'
+        - 1.3.6.1.2.1.47.1.1.1.1.2
+        - '0'
+        - '{#SENSOR.NAME}'
+        - 1.3.6.1.2.1.47.1.1.1.1.7
+        - '0'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+    - uuid: 38a1601df6fe47e5b4a7e08174bfd9d8
+      name: Hardware fan sensor discovery
+      type: DEPENDENT
+      key: hw.fan.discovery
+      filter:
+        evaltype: AND
+        conditions:
+        - macro: '{#SENSOR.TYPE}'
+          value: ^10$
+      description: Discovers physical fan RPM sensors (entPhySensorType = rpm(10)) from ENTITY-SENSOR-MIB. Yields 0 items cleanly on VM-Series (e.g. VM-300) and automatically monitors all fans on PA-Series hardware.
+      item_prototypes:
+      - uuid: 7113adfdfa3046dcb563433b47ed5685
+        name: 'Fan [{#SENSOR.DESCR}]: Speed'
+        type: DEPENDENT
+        key: sensor.fan.speed[entPhySensorValue.{#SNMPINDEX}]
+        history: 30d
+        units: rpm
+        description: |-
+          MIB: ENTITY-SENSOR-MIB
+          Fan rotation speed in RPM.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.99.1.1.1.4.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: hw.sensor.walk
+        tags:
+        - tag: component
+          value: fan
+        - tag: sensor
+          value: '{#SENSOR.DESCR}'
+        trigger_prototypes:
+        - uuid: f3f20d5aaeea4b80a6a15f85fd9b6954
+          expression: max(/Palo Alto NGFW by SNMP/sensor.fan.speed[entPhySensorValue.{#SNMPINDEX}],5m)<{$PA.FAN.MIN.RPM}
+          name: 'Palo Alto: Fan [{#SENSOR.DESCR}]: Speed is too low'
+          event_name: 'Palo Alto: Fan [{#SENSOR.DESCR}]: Speed is below {$PA.FAN.MIN.RPM} rpm'
+          opdata: 'Current speed: {ITEM.LASTVALUE1}'
+          priority: WARNING
+          description: Fan rotation speed dropped below minimum threshold.
+          tags:
+          - tag: scope
+            value: availability
+      - uuid: 60253368d2304ace86b52d2a7684d660
+        name: 'Fan [{#SENSOR.DESCR}]: Operational status'
+        type: DEPENDENT
+        key: sensor.fan.status[entPhySensorOperStatus.{#SNMPINDEX}]
+        history: 14d
+        trends: '0'
+        description: |-
+          MIB: ENTITY-SENSOR-MIB
+          Operational status of the fan sensor.
+        valuemap:
+          name: ENTITY-SENSOR-MIB::EntitySensorStatus
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.99.1.1.1.5.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1h
+        master_item:
+          key: hw.sensor.walk
+        tags:
+        - tag: component
+          value: fan
+        - tag: sensor
+          value: '{#SENSOR.DESCR}'
+        trigger_prototypes:
+        - uuid: 94c21a950a174ac6b84cc3382eccca36
+          expression: last(/Palo Alto NGFW by SNMP/sensor.fan.status[entPhySensorOperStatus.{#SNMPINDEX}])<>1
+          name: 'Palo Alto: Fan [{#SENSOR.DESCR}]: Status is not OK'
+          opdata: 'Current status: {ITEM.LASTVALUE1}'
+          priority: HIGH
+          description: Fan operational status is not ok(1).
+          tags:
+          - tag: scope
+            value: availability
+      graph_prototypes:
+      - uuid: b561e39b5b584d45b46b833dffbdc505
+        name: 'Fan [{#SENSOR.DESCR}]: Speed'
+        graph_items:
+        - drawtype: GRADIENT_LINE
+          color: 0EC9AC
+          item:
+            host: Palo Alto NGFW by SNMP
+            key: sensor.fan.speed[entPhySensorValue.{#SNMPINDEX}]
+      master_item:
+        key: hw.sensor.walk
+      preprocessing:
+      - type: SNMP_WALK_TO_JSON
+        parameters:
+        - '{#SENSOR.TYPE}'
+        - 1.3.6.1.2.1.99.1.1.1.1
+        - '0'
+        - '{#SENSOR.DESCR}'
+        - 1.3.6.1.2.1.47.1.1.1.1.2
+        - '0'
+        - '{#SENSOR.NAME}'
+        - 1.3.6.1.2.1.47.1.1.1.1.7
+        - '0'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+    - uuid: af1dc700cd204a60b78e81628e86694e
+      name: BGP peers discovery
+      type: DEPENDENT
+      key: bgp.peer.discovery
+      status: DISABLED
+      description: |-
+        MIB: BGP4-MIB
+        [Optional - Disabled by default] Discovers BGP peers. Enable both 'SNMP walk BGP peers' item and this discovery rule when BGP is in use.
+      item_prototypes:
+      - uuid: b2967dac95a442be8c55669f191af5ed
+        name: 'BGP Peer {#BGP.PEER.ADDR} (AS{#BGP.PEER.AS}): State'
+        type: DEPENDENT
+        key: bgp.peer.state[bgpPeerState.{#SNMPINDEX}]
+        history: 14d
+        trends: '0'
+        description: |-
+          MIB: BGP4-MIB
+          Current BGP peer connection state (6 = established).
+        valuemap:
+          name: BGP4-MIB::bgpPeerState
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.15.3.1.2.{#SNMPINDEX}
+          - '0'
+        master_item:
+          key: bgp.peer.walk
+        tags:
+        - tag: component
+          value: bgp
+        - tag: peer
+          value: '{#BGP.PEER.ADDR}'
+      - uuid: ce7da93da20e473da1d9db61cb568f8e
+        name: 'BGP Peer {#BGP.PEER.ADDR} (AS{#BGP.PEER.AS}): Admin status'
+        type: DEPENDENT
+        key: bgp.peer.admin[bgpPeerAdminStatus.{#SNMPINDEX}]
+        history: 14d
+        trends: '0'
+        description: |-
+          MIB: BGP4-MIB
+          Desired administrative state of the BGP connection (1=stop, 2=start).
+        valuemap:
+          name: BGP4-MIB::bgpPeerAdminStatus
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.15.3.1.3.{#SNMPINDEX}
+          - '0'
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1h
+        master_item:
+          key: bgp.peer.walk
+        tags:
+        - tag: component
+          value: bgp
+        - tag: peer
+          value: '{#BGP.PEER.ADDR}'
+      - uuid: 643632085b4f420c8291d9f1b61599fd
+        name: 'BGP Peer {#BGP.PEER.ADDR} (AS{#BGP.PEER.AS}): Established uptime'
+        type: DEPENDENT
+        key: bgp.peer.uptime[bgpPeerFsmEstablishedTime.{#SNMPINDEX}]
+        history: 14d
+        trends: '0'
+        units: uptime
+        description: |-
+          MIB: BGP4-MIB
+          How long this peer has been in the Established state.
+        preprocessing:
+        - type: SNMP_WALK_VALUE
+          parameters:
+          - 1.3.6.1.2.1.15.3.1.16.{#SNMPINDEX}
+          - '0'
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: bgp.peer.walk
+        tags:
+        - tag: component
+          value: bgp
+        - tag: peer
+          value: '{#BGP.PEER.ADDR}'
+      trigger_prototypes:
+      - uuid: f0619819933f4a599c408674bef68b91
+        expression: last(/Palo Alto NGFW by SNMP/bgp.peer.admin[bgpPeerAdminStatus.{#SNMPINDEX}])=2 and last(/Palo Alto NGFW by SNMP/bgp.peer.state[bgpPeerState.{#SNMPINDEX}])<>6
+        name: 'Palo Alto: BGP Peer {#BGP.PEER.ADDR} (AS{#BGP.PEER.AS}) is down'
+        opdata: 'State: {ITEM.LASTVALUE2}'
+        priority: AVERAGE
+        description: Administratively enabled BGP peer is not in Established(6) state.
+        tags:
+        - tag: scope
+          value: availability
+      master_item:
+        key: bgp.peer.walk
+      preprocessing:
+      - type: SNMP_WALK_TO_JSON
+        parameters:
+        - '{#BGP.PEER.ADDR}'
+        - 1.3.6.1.2.1.15.3.1.7
+        - '0'
+        - '{#BGP.PEER.AS}'
+        - 1.3.6.1.2.1.15.3.1.9
+        - '0'
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+    tags:
+    - tag: class
+      value: network
+    - tag: target
+      value: palo-alto
+    macros:
+    - macro: '{$SNMP.TIMEOUT}'
+      value: 5m
+      description: Time interval for SNMP availability trigger.
+    - macro: '{$ICMP_LOSS_WARN}'
+      value: '20'
+      description: Warning threshold of ICMP packet loss (%).
+    - macro: '{$ICMP_RESPONSE_TIME_WARN}'
+      value: '0.15'
+      description: Warning threshold of average ICMP response time (s).
+    - macro: '{$PA.CPU.UTIL.WARN}'
+      value: '80'
+      description: Warning threshold for CPU utilization (%).
+    - macro: '{$PA.CPU.UTIL.CRIT}'
+      value: '90'
+      description: Critical threshold for CPU utilization (%).
+    - macro: '{$PA.SESSION.UTIL.WARN}'
+      value: '75'
+      description: Warning threshold for session table utilization (%).
+    - macro: '{$PA.SESSION.UTIL.CRIT}'
+      value: '90'
+      description: Critical threshold for session table utilization (%).
+    - macro: '{$PA.SSL.UTIL.WARN}'
+      value: '80'
+      description: Warning threshold for SSL proxy session utilization (%).
+    - macro: '{$PA.GP.UTIL.WARN}'
+      value: '80'
+      description: Warning threshold for GlobalProtect gateway utilization (%).
+    - macro: '{$PA.GP.UTIL.CRIT}'
+      value: '90'
+      description: Critical threshold for GlobalProtect gateway utilization (%).
+    - macro: '{$PA.VSYS.SESSION.UTIL.WARN}'
+      value: '80'
+      description: Warning threshold for per-VSYS session utilization (%).
+    - macro: '{$PA.BUFFER.UTIL.WARN}'
+      value: '80'
+      description: Warning threshold for dataplane packet buffer/descriptor utilization (%).
+    - macro: '{$PA.BUFFER.UTIL.CRIT}'
+      value: '90'
+      description: Critical threshold for dataplane packet buffer/descriptor utilization (%).
+    - macro: '{$PA.HA.CHECK}'
+      value: '0'
+      description: Set to 1 on HA firewalls to enforce {$PA.HA.EXPECTED_STATE}. Keep 0 on standalone firewalls.
+    - macro: '{$PA.HA.EXPECTED_STATE}'
+      value: active
+      description: Expected local HA state when {$PA.HA.CHECK}=1 (set 'passive' on secondary node).
+    - macro: '{$PA.HA.SUPPRESS_IF_PASSIVE}'
+      value: '1'
+      description: Set to 1 to suppress interface Link Down alerts when local HA state is 'passive'.
+    - macro: '{$PA.PANORAMA.CHECK}'
+      value: '0'
+      description: Set to 1 on Panorama-managed firewalls to alert when Panorama connection is lost.
+    - macro: '{$PA.TEMP.WARN}'
+      value: '65'
+      description: Warning threshold for hardware temperature sensors (°C). Supports macro context by sensor name.
+    - macro: '{$PA.TEMP.CRIT}'
+      value: '75'
+      description: Critical threshold for hardware temperature sensors (°C). Supports macro context by sensor name.
+    - macro: '{$PA.FAN.MIN.RPM}'
+      value: '1000'
+      description: Minimum healthy fan speed in RPM for hardware PA-Series.
+    - macro: '{$VM.MEMORY.MATCHES}'
+      value: .*(Memory|Swap).*
+      description: Regex filter for Memory (RAM) and Swap entries in HOST-RESOURCES-MIB::hrStorageTable.
+    - macro: '{$PA.MEM.UTIL.WARN}'
+      value: '80'
+      description: Warning threshold for memory/swap utilization (%). Supports macro context by memory name.
+    - macro: '{$PA.MEM.UTIL.CRIT}'
+      value: '90'
+      description: Critical threshold for memory/swap utilization (%). Supports macro context by memory name.
+    - macro: '{$VFS.STORAGE.MATCHES}'
+      value: .*
+      description: Regex filter of disk storage descriptions to include in discovery.
+    - macro: '{$VFS.STORAGE.NOT_MATCHES}'
+      value: .*(Memory|Swap|Packet|Buffer|Descriptor|Work Queue).*
+      description: Regex filter of storage entries excluded from Disk Storage discovery (handled separately by Memory & Dataplane Buffer discovery).
+    - macro: '{$VFS.STORAGE.PUSED.WARN}'
+      value: '80'
+      description: Warning threshold for memory/storage utilization (%). Supports macro context by storage name.
+    - macro: '{$VFS.STORAGE.PUSED.CRIT}'
+      value: '90'
+      description: Critical threshold for memory/storage utilization (%). Supports macro context by storage name.
+    - macro: '{$IFCONTROL}'
+      value: '1'
+      description: Set to 0 (or {$IFCONTROL:"<ifName>"}=0) to suppress Link Down alerts for specific interfaces.
+    - macro: '{$IF.UTIL.MAX}'
+      value: '90'
+      description: Interface bandwidth utilization warning threshold (%). Supports macro context by interface name.
+    - macro: '{$IF.ERRORS.WARN}'
+      value: '2'
+      description: Interface packet error rate warning threshold (errors/sec). Supports macro context by interface name.
+    - macro: '{$NET.IF.IFNAME.MATCHES}'
+      value: ^(ethernet|ae|tunnel|vlan|loopback|mgmt|ha|hsci).*$
+      description: Regex of interface names to discover on Palo Alto NGFW.
+    - macro: '{$NET.IF.IFNAME.NOT_MATCHES}'
+      value: ^CHANGE_IF_NEEDED$
+      description: Regex of interface names to exclude from discovery (e.g., ^(tunnel\.|loopback\.) if not needed).
+    - macro: '{$NET.IF.IFADMINSTATUS.MATCHES}'
+      value: ^.*$
+      description: Ignore administratively down interfaces by setting this to ^1$.
+    - macro: '{$NET.IF.IFADMINSTATUS.NOT_MATCHES}'
+      value: ^2$
+      description: Excludes administratively down(2) interfaces by default.
+    - macro: '{$NET.IF.IFOPERSTATUS.MATCHES}'
+      value: ^.*$
+      description: Matches operational status for interface discovery.
+    - macro: '{$NET.IF.IFOPERSTATUS.NOT_MATCHES}'
+      value: ^6$
+      description: Excludes notPresent(6) interfaces from discovery.
+    - macro: '{$NET.IF.IFTYPE.MATCHES}'
+      value: .*
+      description: Matches interface types for discovery.
+    - macro: '{$NET.IF.IFTYPE.NOT_MATCHES}'
+      value: ^(24)$
+      description: Excludes softwareLoopback(24) internal OS loopback by default.
+    dashboards:
+    - uuid: e625863c6f5e4c0094bb31328e669901
+      name: 'Palo Alto NGFW: Overview'
+      pages:
+      - name: Overview
+        widgets:
+        - type: item
+          name: SNMP state
+          width: '12'
+          height: '2'
+          hide_header: 'YES'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: STRING
+            name: bg_color
+            value: FFCA28
+          - type: STRING
+            name: description
+            value: SNMP
+          - type: INTEGER
+            name: desc_bold
+            value: '1'
+          - type: STRING
+            name: desc_color
+            value: FFFFFF
+          - type: INTEGER
+            name: desc_v_pos
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: zabbix[host,snmp,available]
+          - type: INTEGER
+            name: show.0
+            value: '1'
+          - type: INTEGER
+            name: show.1
+            value: '2'
+          - type: STRING
+            name: thresholds.0.color
+            value: FF465C
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: 0EC9AC
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '1'
+          - type: STRING
+            name: value_color
+            value: FFFFFF
+          - type: INTEGER
+            name: value_size
+            value: '26'
+        - type: item
+          name: ICMP ping
+          width: '12'
+          height: '2'
+          hide_header: 'YES'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: STRING
+            name: bg_color
+            value: FFCA28
+          - type: STRING
+            name: description
+            value: ICMP
+          - type: INTEGER
+            name: desc_bold
+            value: '1'
+          - type: STRING
+            name: desc_color
+            value: FFFFFF
+          - type: INTEGER
+            name: desc_v_pos
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: icmpping
+          - type: INTEGER
+            name: show.0
+            value: '1'
+          - type: INTEGER
+            name: show.1
+            value: '2'
+          - type: STRING
+            name: thresholds.0.color
+            value: FF465C
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: 0EC9AC
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '1'
+          - type: STRING
+            name: value_color
+            value: FFFFFF
+          - type: INTEGER
+            name: value_size
+            value: '26'
+          x: '12'
+        - type: item
+          name: Uptime
+          width: '16'
+          height: '2'
+          fields:
+          - type: STRING
+            name: bg_color
+            value: 1E88E5
+          - type: STRING
+            name: description
+            value: Uptime
+          - type: INTEGER
+            name: desc_bold
+            value: '1'
+          - type: STRING
+            name: desc_color
+            value: FFFFFF
+          - type: INTEGER
+            name: desc_v_pos
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: system.hw.uptime[hrSystemUptime.0]
+          - type: INTEGER
+            name: show.0
+            value: '1'
+          - type: INTEGER
+            name: show.1
+            value: '2'
+          - type: STRING
+            name: value_color
+            value: FFFFFF
+          - type: INTEGER
+            name: value_size
+            value: '30'
+          hide_header: 'YES'
+          x: '24'
+        - type: item
+          name: Model
+          width: '16'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: system.hw.model[panChassisType.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '35'
+          x: '40'
+        - type: item
+          name: PAN-OS Version
+          width: '16'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: system.sw.os[panSysSwVersion.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '35'
+          x: '56'
+        - type: item
+          name: HA Local State
+          width: '12'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.ha.state[panSysHAState.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '35'
+          'y': '2'
+        - type: item
+          name: HA Peer State
+          width: '12'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.ha.peer.state[panSysHAPeerState.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '35'
+          x: '12'
+          'y': '2'
+        - type: item
+          name: Active Sessions
+          width: '16'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.session.active[panSessionActive.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '40'
+          x: '24'
+          'y': '2'
+        - type: item
+          name: GlobalProtect Tunnels
+          width: '16'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.gp.tunnels.active[panGPGWUtilizationActiveTunnels.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '40'
+          x: '40'
+          'y': '2'
+        - type: item
+          name: Serial Number
+          width: '16'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: system.hw.serialnumber[panSysSerialNumber.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '30'
+          x: '56'
+          'y': '2'
+        - type: gauge
+          name: CPU utilization (peak)
+          width: '24'
+          height: '4'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: STRING
+            name: description
+            value: '{ITEM.NAME}'
+          - type: INTEGER
+            name: desc_size
+            value: '8'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: system.cpu.util.max
+          - type: STRING
+            name: thresholds.0.color
+            value: 0EC9AC
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: FFD54F
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '80'
+          - type: STRING
+            name: thresholds.2.color
+            value: FF465C
+          - type: STRING
+            name: thresholds.2.threshold
+            value: '90'
+          - type: INTEGER
+            name: th_show_arc
+            value: '1'
+          - type: INTEGER
+            name: th_show_labels
+            value: '1'
+          - type: STRING
+            name: units
+            value: '%'
+          - type: INTEGER
+            name: units_size
+            value: '15'
+          - type: INTEGER
+            name: value_size
+            value: '18'
+          'y': '4'
+        - type: gauge
+          name: Session utilization
+          width: '24'
+          height: '4'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: STRING
+            name: description
+            value: '{ITEM.NAME}'
+          - type: INTEGER
+            name: desc_size
+            value: '8'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.session.util[panSessionUtilization.0]
+          - type: STRING
+            name: thresholds.0.color
+            value: 0EC9AC
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: FFD54F
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '75'
+          - type: STRING
+            name: thresholds.2.color
+            value: FF465C
+          - type: STRING
+            name: thresholds.2.threshold
+            value: '90'
+          - type: INTEGER
+            name: th_show_arc
+            value: '1'
+          - type: INTEGER
+            name: th_show_labels
+            value: '1'
+          - type: STRING
+            name: units
+            value: '%'
+          - type: INTEGER
+            name: units_size
+            value: '15'
+          - type: INTEGER
+            name: value_size
+            value: '18'
+          x: '24'
+          'y': '4'
+        - type: gauge
+          name: GlobalProtect utilization
+          width: '24'
+          height: '4'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: STRING
+            name: description
+            value: '{ITEM.NAME}'
+          - type: INTEGER
+            name: desc_size
+            value: '8'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.gp.util[panGPGWUtilizationPct.0]
+          - type: STRING
+            name: thresholds.0.color
+            value: 0EC9AC
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: FFD54F
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '80'
+          - type: STRING
+            name: thresholds.2.color
+            value: FF465C
+          - type: STRING
+            name: thresholds.2.threshold
+            value: '90'
+          - type: INTEGER
+            name: th_show_arc
+            value: '1'
+          - type: INTEGER
+            name: th_show_labels
+            value: '1'
+          - type: STRING
+            name: units
+            value: '%'
+          - type: INTEGER
+            name: units_size
+            value: '15'
+          - type: INTEGER
+            name: value_size
+            value: '18'
+          x: '48'
+          'y': '4'
+        - type: graph
+          width: '36'
+          height: '5'
+          fields:
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Palo Alto: Sessions overview'
+          - type: STRING
+            name: reference
+            value: AAAAA
+          'y': '8'
+        - type: problems
+          x: '36'
+          'y': '8'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: acknowledgement_status
+            value: '1'
+          - type: STRING
+            name: reference
+            value: AAAAB
+          - type: INTEGER
+            name: show
+            value: '3'
+          - type: INTEGER
+            name: show_opdata
+            value: '2'
+          - type: INTEGER
+            name: show_tags
+            value: '1'
+          - type: STRING
+            name: tag_priority
+            value: scope
+      - name: Sessions & GlobalProtect
+        widgets:
+        - type: graph
+          width: '36'
+          height: '5'
+          fields:
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Palo Alto: Sessions overview'
+          - type: STRING
+            name: reference
+            value: AAAAC
+        - type: graph
+          width: '36'
+          height: '5'
+          fields:
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Palo Alto: Session & SSL proxy utilization'
+          - type: STRING
+            name: reference
+            value: AAAAD
+          x: '36'
+        - type: graph
+          width: '36'
+          height: '5'
+          fields:
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Palo Alto: GlobalProtect gateway tunnels'
+          - type: STRING
+            name: reference
+            value: AAAAE
+          'y': '5'
+        - type: graph
+          width: '36'
+          height: '5'
+          fields:
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Palo Alto: Device logging rate'
+          - type: STRING
+            name: reference
+            value: AAAAF
+          x: '36'
+          'y': '5'
+        - type: graphprototype
+          width: '72'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: columns
+            value: '1'
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'VSYS {#VSYS.NAME}: Connections per second (CPS)'
+          - type: STRING
+            name: reference
+            value: AAAAG
+          - type: INTEGER
+            name: rows
+            value: '1'
+          'y': '10'
+      - name: Content & High Availability
+        widgets:
+        - type: item
+          name: HA Mode
+          width: '18'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.ha.mode[panSysHAMode.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '35'
+        - type: item
+          name: HA Local State
+          width: '18'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.ha.state[panSysHAState.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '35'
+          x: '18'
+        - type: item
+          name: HA Peer State
+          width: '18'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.ha.peer.state[panSysHAPeerState.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '35'
+          x: '36'
+        - type: item
+          name: Panorama Primary
+          width: '18'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.mgmt.panorama1[panMgmtPanoramaConnected.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '35'
+          x: '54'
+        - type: item
+          name: App-ID Version
+          width: '18'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.content.app[panSysAppVersion.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '30'
+          'y': '2'
+        - type: item
+          name: Threat Version
+          width: '18'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.content.threat[panSysThreatVersion.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '30'
+          x: '18'
+          'y': '2'
+        - type: item
+          name: Antivirus Version
+          width: '18'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.content.av[panSysAvVersion.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '30'
+          x: '36'
+          'y': '2'
+        - type: item
+          name: WildFire Version
+          width: '18'
+          height: '2'
+          fields:
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              key: pan.content.wildfire[panSysWildfireVersion.0]
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: units_show
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '30'
+          x: '54'
+          'y': '2'
+        - type: graph
+          width: '72'
+          height: '5'
+          fields:
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Palo Alto: ICMP ping response time & loss'
+          - type: STRING
+            name: reference
+            value: AAAAH
+          'y': '4'
+    - uuid: 0ad981aea8104684910fba8e35798758
+      name: 'Palo Alto NGFW: Resources & Network'
+      pages:
+      - name: CPU & Memory
+        widgets:
+        - type: graph
+          width: '24'
+          height: '5'
+          fields:
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Palo Alto: CPU utilization summary'
+          - type: STRING
+            name: reference
+            value: BAAAB
+        - type: graphprototype
+          width: '48'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: columns
+            value: '2'
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'CPU {#CPU.DESCR} (#{#SNMPINDEX}): Utilization'
+          - type: STRING
+            name: reference
+            value: BAAAC
+          - type: INTEGER
+            name: rows
+            value: '1'
+          x: '24'
+        - type: graphprototype
+          width: '72'
+          height: '6'
+          fields:
+          - type: INTEGER
+            name: columns
+            value: '2'
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Memory [{#STORAGE.DESCR}]: Usage'
+          - type: STRING
+            name: reference
+            value: BAAAD
+          - type: INTEGER
+            name: rows
+            value: '1'
+          'y': '5'
+      - name: Disk Storage & Dataplane Buffers
+        widgets:
+        - type: graphprototype
+          width: '72'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: columns
+            value: '3'
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Storage [{#STORAGE.DESCR}]: Usage'
+          - type: STRING
+            name: reference
+            value: BAAAE
+          - type: INTEGER
+            name: rows
+            value: '1'
+        - type: graphprototype
+          width: '72'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: columns
+            value: '3'
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Dataplane [{#STORAGE.DESCR}]: Utilization'
+          - type: STRING
+            name: reference
+            value: BAAAF
+          - type: INTEGER
+            name: rows
+            value: '1'
+          'y': '5'
+      - name: Network Interfaces
+        widgets:
+        - type: graphprototype
+          width: '72'
+          height: '10'
+          fields:
+          - type: INTEGER
+            name: columns
+            value: '2'
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Interface {#IFNAME}({#IFALIAS}): Network traffic'
+          - type: STRING
+            name: reference
+            value: BAAAG
+          - type: INTEGER
+            name: rows
+            value: '2'
+      - name: Zones & Hardware Sensors
+        widgets:
+        - type: graphprototype
+          width: '72'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: columns
+            value: '3'
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Zone {#ZONE.NAME}: Connections per second (CPS)'
+          - type: STRING
+            name: reference
+            value: BAAAH
+          - type: INTEGER
+            name: rows
+            value: '1'
+        - type: graphprototype
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: columns
+            value: '2'
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Temperature sensor [{#SENSOR.DESCR}]: Temperature'
+          - type: STRING
+            name: reference
+            value: BAAAI
+          - type: INTEGER
+            name: rows
+            value: '1'
+          'y': '5'
+        - type: graphprototype
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: columns
+            value: '2'
+          - type: GRAPH_PROTOTYPE
+            name: graphid.0
+            value:
+              host: Palo Alto NGFW by SNMP
+              name: 'Fan [{#SENSOR.DESCR}]: Speed'
+          - type: STRING
+            name: reference
+            value: BAAAJ
+          - type: INTEGER
+            name: rows
+            value: '1'
+          x: '36'
+          'y': '5'
+    valuemaps:
+    - uuid: 263e3475b5b94557a4649e1d3f58e5f4
+      name: zabbix.host.available
+      mappings:
+      - value: '0'
+        newvalue: not available
+      - value: '1'
+        newvalue: available
+      - value: '2'
+        newvalue: unknown
+    - uuid: c0c78d22532646db959cc471c07579bb
+      name: Service state
+      mappings:
+      - value: '0'
+        newvalue: Down
+      - value: '1'
+        newvalue: Up
+    - uuid: d1a292208a254452ab8eb1ea27188f09
+      name: IF-MIB::ifAdminStatus
+      mappings:
+      - value: '1'
+        newvalue: up
+      - value: '2'
+        newvalue: down
+      - value: '3'
+        newvalue: testing
+    - uuid: 21c061ce739f4677890c406f6607ec1b
+      name: IF-MIB::ifOperStatus
+      mappings:
+      - value: '1'
+        newvalue: up
+      - value: '2'
+        newvalue: down
+      - value: '3'
+        newvalue: testing
+      - value: '4'
+        newvalue: unknown
+      - value: '5'
+        newvalue: dormant
+      - value: '6'
+        newvalue: notPresent
+      - value: '7'
+        newvalue: lowerLayerDown
+    - uuid: ab0ca6a34b26442884c941021c7d0fc9
+      name: IF-MIB::ifType
+      mappings:
+      - value: '1'
+        newvalue: other
+      - value: '6'
+        newvalue: ethernetCsmacd
+      - value: '24'
+        newvalue: softwareLoopback
+      - value: '53'
+        newvalue: propVirtual
+      - value: '62'
+        newvalue: fastEther
+      - value: '117'
+        newvalue: gigabitEthernet
+      - value: '131'
+        newvalue: tunnel
+      - value: '135'
+        newvalue: l2vlan
+      - value: '161'
+        newvalue: ieee8023adLag
+    - uuid: 685cf3f2cddf473ea724d7eb731cc361
+      name: HOST-RESOURCES-MIB::hrDeviceStatus
+      mappings:
+      - value: '1'
+        newvalue: unknown
+      - value: '2'
+        newvalue: running
+      - value: '3'
+        newvalue: warning
+      - value: '4'
+        newvalue: testing
+      - value: '5'
+        newvalue: down
+    - uuid: 92a12c9d2e2040f3bc4f7f86ff18464a
+      name: ENTITY-SENSOR-MIB::EntitySensorStatus
+      mappings:
+      - value: '1'
+        newvalue: ok
+      - value: '2'
+        newvalue: unavailable
+      - value: '3'
+        newvalue: nonoperational
+    - uuid: 578e63bfd1cc4d28894021c0378ef79e
+      name: BGP4-MIB::bgpPeerState
+      mappings:
+      - value: '1'
+        newvalue: idle
+      - value: '2'
+        newvalue: connect
+      - value: '3'
+        newvalue: active
+      - value: '4'
+        newvalue: opensent
+      - value: '5'
+        newvalue: openconfirm
+      - value: '6'
+        newvalue: established
+    - uuid: 2dd78f4db009433db43b8df8b7d15146
+      name: BGP4-MIB::bgpPeerAdminStatus
+      mappings:
+      - value: '1'
+        newvalue: stop
+      - value: '2'
+        newvalue: start
+  graphs:
+  - uuid: f1b1bd7ecb7947db8029d75db8676b81
+    name: 'Palo Alto: Sessions overview'
+    graph_items:
+    - drawtype: GRADIENT_LINE
+      color: 1E88E5
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: pan.session.active[panSessionActive.0]
+    - sortorder: '1'
+      drawtype: BOLD_LINE
+      color: 199C0D
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: pan.session.active.tcp[panSessionActiveTcp.0]
+    - sortorder: '2'
+      color: F7941D
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: pan.session.active.udp[panSessionActiveUdp.0]
+    - sortorder: '3'
+      color: 6C59DC
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: pan.session.active.icmp[panSessionActiveICMP.0]
+    - sortorder: '4'
+      color: FC6EA3
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: pan.session.active.ssl[panSessionActiveSslProxy.0]
+  - uuid: d366087690a04be498c66e98b0719d4f
+    name: 'Palo Alto: Session & SSL proxy utilization'
+    ymin_type_1: FIXED
+    ymax_type_1: FIXED
+    graph_items:
+    - drawtype: GRADIENT_LINE
+      color: 199C0D
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: pan.session.util[panSessionUtilization.0]
+    - sortorder: '1'
+      drawtype: BOLD_LINE
+      color: F63100
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: pan.session.ssl.util[panSessionSslProxyUtilization.0]
+  - uuid: fdcef66c61d34564a505e686397eb01b
+    name: 'Palo Alto: GlobalProtect gateway tunnels'
+    graph_items:
+    - drawtype: GRADIENT_LINE
+      color: 0EC9AC
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: pan.gp.tunnels.active[panGPGWUtilizationActiveTunnels.0]
+    - sortorder: '1'
+      color: 1E88E5
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: pan.gp.tunnels.max[panGPGWUtilizationMaxTunnels.0]
+    - sortorder: '2'
+      drawtype: BOLD_LINE
+      color: F7941D
+      yaxisside: RIGHT
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: pan.gp.util[panGPGWUtilizationPct.0]
+  - uuid: 6da02a75d1f54dbfa677130731a843a5
+    name: 'Palo Alto: CPU utilization summary'
+    ymin_type_1: FIXED
+    ymax_type_1: FIXED
+    graph_items:
+    - drawtype: GRADIENT_LINE
+      color: 199C0D
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: system.cpu.util.avg
+    - sortorder: '1'
+      drawtype: BOLD_LINE
+      color: F63100
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: system.cpu.util.max
+  - uuid: d1673310dbe4421abb966fdc909e0551
+    name: 'Palo Alto: Device logging rate'
+    graph_items:
+    - drawtype: GRADIENT_LINE
+      color: 1E88E5
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: pan.logging.rate.in[panDeviceIncomingLogRate.0]
+    - sortorder: '1'
+      drawtype: BOLD_LINE
+      color: 199C0D
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: pan.logging.rate.write[panDeviceWriteLogRate.0]
+  - uuid: dc2abe6f662d467fb65e218e5ec06e4d
+    name: 'Palo Alto: ICMP ping response time & loss'
+    graph_items:
+    - drawtype: GRADIENT_LINE
+      color: 199C0D
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: icmppingsec
+    - sortorder: '1'
+      color: F63100
+      yaxisside: RIGHT
+      item:
+        host: Palo Alto NGFW by SNMP
+        key: icmppingloss
