@@ -1,0 +1,343 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: a571c0d144b14fd4a87a9d9b2aa9fcd6
+      name: Templates/Applications
+  templates:
+    - uuid: f5fd6403f19548d5b4d9b8ce3cd87498
+      template: 'Nano node by HTTP'
+      name: 'Nano node by HTTP'
+      description: |-
+        Monitors a Nano (XNO) node through its JSON RPC: ledger size, unchecked and
+        uncemented blocks, peers and the node version. No agent is needed.
+
+        Set {$NANO.RPC.URL} to the node's RPC address. The node serves RPC on port 7076
+        when rpc.enable is true in config-node.toml; only the read-only actions
+        block_count, version and peers are used.
+
+        RPC documentation: https://docs.nano.org/commands/rpc-protocol/
+      vendor:
+        name: community-templates
+        version: 7.0-0
+      groups:
+        - name: Templates/Applications
+      items:
+        - uuid: 03863728f2d24bf091ed3e65dfeeda2c
+          name: 'Nano: Get block count'
+          type: HTTP_AGENT
+          key: nano.block_count.get
+          delay: '{$NANO.INTERVAL}'
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'Raw answer of the block_count RPC action.'
+          preprocessing:
+            - type: CHECK_JSON_ERROR
+              parameters:
+                - $.error
+          url: '{$NANO.RPC.URL}'
+          http_proxy: '{$NANO.HTTP.PROXY}'
+          post_type: JSON
+          posts: '{"action":"block_count"}'
+          request_method: POST
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 92d5ac7a7a6a4d12a9939c2180e7f249
+          name: 'Nano: Blocks in ledger'
+          type: DEPENDENT
+          key: nano.blocks.count
+          delay: '0'
+          units: blocks
+          description: 'Number of blocks in the local ledger.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.count
+          master_item:
+            key: nano.block_count.get
+          tags:
+            - tag: component
+              value: ledger
+          triggers:
+            - uuid: 1fc0e5968413421eb3d021d9b75b3b95
+              expression: 'nodata(/Nano node by HTTP/nano.blocks.count,{$NANO.NODATA.TIMEOUT})=1'
+              name: 'Nano: Node RPC does not answer'
+              priority: HIGH
+              description: 'No block count from {$NANO.RPC.URL} for {$NANO.NODATA.TIMEOUT}: the node is down, RPC is disabled, or the URL is wrong.'
+              tags:
+                - tag: scope
+                  value: availability
+            - uuid: bb0d94a8d03d4b29bf0899977685a084
+              expression: '(max(/Nano node by HTTP/nano.blocks.count,{$NANO.LEDGER.STALL.PERIOD})-min(/Nano node by HTTP/nano.blocks.count,{$NANO.LEDGER.STALL.PERIOD}))=0'
+              name: 'Nano: Ledger has not grown for {$NANO.LEDGER.STALL.PERIOD}'
+              priority: WARNING
+              description: 'The live network publishes blocks all the time, so a block count that does not move means the node is not receiving them.'
+              dependencies:
+                - name: 'Nano: Node RPC does not answer'
+                  expression: 'nodata(/Nano node by HTTP/nano.blocks.count,{$NANO.NODATA.TIMEOUT})=1'
+              tags:
+                - tag: scope
+                  value: performance
+        - uuid: 630d8e2344e04d1a943676fd13fd0f38
+          name: 'Nano: Blocks per second'
+          type: DEPENDENT
+          key: nano.blocks.rate
+          delay: '0'
+          value_type: FLOAT
+          units: bps
+          description: 'Rate at which the ledger grows.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.count
+            - type: CHANGE_PER_SECOND
+              parameters:
+                - ''
+          master_item:
+            key: nano.block_count.get
+          tags:
+            - tag: component
+              value: ledger
+        - uuid: 70d9a19052a34d61b2b77cedf364df9d
+          name: 'Nano: Cemented blocks'
+          type: DEPENDENT
+          key: nano.blocks.cemented
+          delay: '0'
+          units: blocks
+          description: 'Number of confirmed (cemented) blocks.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.cemented
+          master_item:
+            key: nano.block_count.get
+          tags:
+            - tag: component
+              value: ledger
+        - uuid: b30fc68ce2964b5dba1682f694943dae
+          name: 'Nano: Uncemented blocks'
+          type: DEPENDENT
+          key: nano.blocks.uncemented
+          delay: '0'
+          units: blocks
+          description: 'Blocks in the ledger that are not confirmed yet (count minus cemented).'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |-
+                  var data = JSON.parse(value);
+                  return Math.max(0, Number(data.count) - Number(data.cemented));
+          master_item:
+            key: nano.block_count.get
+          tags:
+            - tag: component
+              value: ledger
+          triggers:
+            - uuid: 5183600a20734660b5bbfbb4c65cd4e6
+              expression: 'min(/Nano node by HTTP/nano.blocks.uncemented,{$NANO.BACKLOG.PERIOD})>{$NANO.UNCEMENTED.MAX}'
+              name: 'Nano: Confirmation backlog above {$NANO.UNCEMENTED.MAX} for {$NANO.BACKLOG.PERIOD}'
+              opdata: 'Uncemented: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'The node is behind in confirming blocks. Expected while it bootstraps; otherwise check its peers, disk and CPU.'
+              tags:
+                - tag: scope
+                  value: performance
+        - uuid: 440cc4c8381349749f4ad9895db54d38
+          name: 'Nano: Unchecked blocks'
+          type: DEPENDENT
+          key: nano.blocks.unchecked
+          delay: '0'
+          units: blocks
+          description: 'Blocks received whose dependencies are not in the ledger yet.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.unchecked
+          master_item:
+            key: nano.block_count.get
+          tags:
+            - tag: component
+              value: ledger
+          triggers:
+            - uuid: 59885f7ceef8470485209aa7bf792ee3
+              expression: 'min(/Nano node by HTTP/nano.blocks.unchecked,{$NANO.BACKLOG.PERIOD})>{$NANO.UNCHECKED.MAX}'
+              name: 'Nano: Unchecked blocks above {$NANO.UNCHECKED.MAX} for {$NANO.BACKLOG.PERIOD}'
+              opdata: 'Unchecked: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'Many blocks are waiting for their dependencies. Expected while the node bootstraps.'
+              tags:
+                - tag: scope
+                  value: performance
+        - uuid: ddedde9615a94aa2949e5586be9581e1
+          name: 'Nano: Get version'
+          type: HTTP_AGENT
+          key: nano.version.get
+          delay: 15m
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'Raw answer of the version RPC action.'
+          preprocessing:
+            - type: CHECK_JSON_ERROR
+              parameters:
+                - $.error
+          url: '{$NANO.RPC.URL}'
+          http_proxy: '{$NANO.HTTP.PROXY}'
+          post_type: JSON
+          posts: '{"action":"version"}'
+          request_method: POST
+          tags:
+            - tag: component
+              value: raw
+        - uuid: dd6462a1325c43949aaa066a0d9faa9c
+          name: 'Nano: Node version'
+          type: DEPENDENT
+          key: nano.version
+          delay: '0'
+          value_type: CHAR
+          trends: '0'
+          description: 'Node vendor and version, for example "Nano V28.2".'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.node_vendor
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          master_item:
+            key: nano.version.get
+          tags:
+            - tag: component
+              value: application
+          triggers:
+            - uuid: b7af3436f9b449d7ae13387c92f8f99b
+              expression: 'last(/Nano node by HTTP/nano.version,#1)<>last(/Nano node by HTTP/nano.version,#2) and length(last(/Nano node by HTTP/nano.version))>0'
+              name: 'Nano: Node version has changed'
+              opdata: '{ITEM.LASTVALUE1}'
+              priority: INFO
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: notice
+        - uuid: 075559ad01494ec0b937494f3cf9e804
+          name: 'Nano: Protocol version'
+          type: DEPENDENT
+          key: nano.protocol_version
+          delay: '0'
+          description: 'Network protocol version spoken by the node.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.protocol_version
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          master_item:
+            key: nano.version.get
+          tags:
+            - tag: component
+              value: application
+        - uuid: 8256bda495694a33a8f94f5484957890
+          name: 'Nano: Network'
+          type: DEPENDENT
+          key: nano.network
+          delay: '0'
+          value_type: CHAR
+          trends: '0'
+          description: 'Network the node is on: live, beta or test.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.network
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          master_item:
+            key: nano.version.get
+          tags:
+            - tag: component
+              value: application
+        - uuid: b312b5c616a948d585d8148f4586aca4
+          name: 'Nano: Get peers'
+          type: HTTP_AGENT
+          key: nano.peers.get
+          delay: '{$NANO.INTERVAL}'
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'Raw answer of the peers RPC action.'
+          preprocessing:
+            - type: CHECK_JSON_ERROR
+              parameters:
+                - $.error
+          url: '{$NANO.RPC.URL}'
+          http_proxy: '{$NANO.HTTP.PROXY}'
+          post_type: JSON
+          posts: '{"action":"peers"}'
+          request_method: POST
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 6f90d76f7f384a91bd4b079f81e22fc3
+          name: 'Nano: Peers'
+          type: DEPENDENT
+          key: nano.peers.count
+          delay: '0'
+          description: 'Number of peers the node is connected to.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |-
+                  var peers = JSON.parse(value).peers;
+                  return (peers && typeof peers === 'object') ? Object.keys(peers).length : 0;
+          master_item:
+            key: nano.peers.get
+          tags:
+            - tag: component
+              value: network
+          triggers:
+            - uuid: 4ac639180b2342dd9a9abd54ca4bd7e0
+              expression: 'max(/Nano node by HTTP/nano.peers.count,{$NANO.PEERS.PERIOD})<{$NANO.PEERS.MIN}'
+              name: 'Nano: Fewer than {$NANO.PEERS.MIN} peers for {$NANO.PEERS.PERIOD}'
+              opdata: 'Peers: {ITEM.LASTVALUE1}'
+              priority: AVERAGE
+              description: 'The node has few connections. Check that port 7075/TCP is reachable from outside.'
+              tags:
+                - tag: scope
+                  value: availability
+      tags:
+        - tag: class
+          value: software
+        - tag: target
+          value: nano
+      macros:
+        - macro: '{$NANO.BACKLOG.PERIOD}'
+          value: 30m
+          description: 'How long a backlog must last before the unchecked or uncemented trigger fires.'
+        - macro: '{$NANO.HTTP.PROXY}'
+          description: 'HTTP proxy for RPC requests, if needed.'
+        - macro: '{$NANO.INTERVAL}'
+          value: 1m
+          description: 'How often block count and peers are read.'
+        - macro: '{$NANO.LEDGER.STALL.PERIOD}'
+          value: 30m
+          description: 'The ledger must grow at least once within this period.'
+        - macro: '{$NANO.NODATA.TIMEOUT}'
+          value: 10m
+          description: 'No block count for this long raises a problem.'
+        - macro: '{$NANO.PEERS.MIN}'
+          value: '10'
+          description: 'Minimum number of peers.'
+        - macro: '{$NANO.PEERS.PERIOD}'
+          value: 15m
+          description: 'How long the peer count must stay low before the trigger fires.'
+        - macro: '{$NANO.RPC.URL}'
+          value: 'http://localhost:7076'
+          description: 'RPC address of the node.'
+        - macro: '{$NANO.UNCEMENTED.MAX}'
+          value: '10000'
+          description: 'Highest normal number of uncemented blocks.'
+        - macro: '{$NANO.UNCHECKED.MAX}'
+          value: '10000'
+          description: 'Highest normal number of unchecked blocks.'
