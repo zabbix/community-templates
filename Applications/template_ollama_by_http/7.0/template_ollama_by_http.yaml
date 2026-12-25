@@ -1,0 +1,396 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: a571c0d144b14fd4a87a9d9b2aa9fcd6
+      name: Templates/Applications
+  templates:
+    - uuid: e521c1c5019040e69b1828a10ee4dcd1
+      template: 'Ollama by HTTP'
+      name: 'Ollama by HTTP'
+      description: |
+        Watches an Ollama server with its own HTTP API. No agent and no script.
+
+        It tells you if Ollama is up, which models are loaded, how much memory they use and how fast a model answers.
+
+        The speed test is disabled by default because it runs a model. See the README.
+
+        Author: Sitraka FORLER
+      vendor:
+        name: Community
+        version: 7.0-1
+      groups:
+        - name: Templates/Applications
+      items:
+        - uuid: f2af61eba83e47639e0306b39bb73679
+          name: 'Ollama: Get speed test'
+          type: HTTP_AGENT
+          key: ollama.get.generate
+          delay: '{$OLLAMA.TEST.INTERVAL}'
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          status: DISABLED
+          description: 'Asks {$OLLAMA.TEST.MODEL} for a short text. It loads the model, so it is disabled by default.'
+          timeout: '{$OLLAMA.TEST.TIMEOUT}'
+          url: '{$OLLAMA.SCHEME}://{HOST.CONN}:{$OLLAMA.PORT}/api/generate'
+          post_type: JSON
+          posts: '{"model":"{$OLLAMA.TEST.MODEL}","prompt":"Count from 1 to 50.","stream":false,"options":{"num_predict":32}}'
+          request_method: POST
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 43f92d8fbaa94a5bbb4606bf2f7a185b
+          name: 'Ollama: Get loaded models'
+          type: HTTP_AGENT
+          key: ollama.get.ps
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'Raw answer of /api/ps.'
+          url: '{$OLLAMA.SCHEME}://{HOST.CONN}:{$OLLAMA.PORT}/api/ps'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 2fe99647cade402793057f417d2db92b
+          name: 'Ollama: Get installed models'
+          type: HTTP_AGENT
+          key: ollama.get.tags
+          delay: 5m
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'Raw answer of /api/tags.'
+          url: '{$OLLAMA.SCHEME}://{HOST.CONN}:{$OLLAMA.PORT}/api/tags'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: f2caa1d498cf40969c52e43ca611a8f6
+          name: 'Ollama: Get version'
+          type: HTTP_AGENT
+          key: ollama.get.version
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'Raw answer of /api/version. An empty object when Ollama does not answer.'
+          preprocessing:
+            - type: CHECK_NOT_SUPPORTED
+              parameters:
+                - '-1'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '{}'
+          url: '{$OLLAMA.SCHEME}://{HOST.CONN}:{$OLLAMA.PORT}/api/version'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: ee4d61ba6c7b411e8ec40bf393a4927d
+          name: 'Ollama: Loaded models, memory'
+          type: DEPENDENT
+          key: ollama.memory
+          delay: '0'
+          units: B
+          description: 'Memory of the loaded models, RAM and GPU together.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - 'var sum = 0; JSON.parse(value).models.forEach(function (m) { sum += m.size; }); return sum;'
+          master_item:
+            key: ollama.get.ps
+          tags:
+            - tag: component
+              value: memory
+        - uuid: d4c966069a7e4d21b97411bf200c3a1e
+          name: 'Ollama: Loaded models, GPU memory'
+          type: DEPENDENT
+          key: ollama.memory.gpu
+          delay: '0'
+          units: B
+          description: 'Part of this memory that Ollama puts on the GPU (size_vram). Lower than the total means that the CPU does a part of the work.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - 'var sum = 0; JSON.parse(value).models.forEach(function (m) { sum += m.size_vram; }); return sum;'
+          master_item:
+            key: ollama.get.ps
+          tags:
+            - tag: component
+              value: memory
+        - uuid: f83bdae5ffa94c2286eab6cdae8732b3
+          name: 'Ollama: Installed models'
+          type: DEPENDENT
+          key: ollama.models.installed
+          delay: '0'
+          description: 'Number of models on the disk.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.models.length()
+          master_item:
+            key: ollama.get.tags
+          tags:
+            - tag: component
+              value: models
+        - uuid: f70efadeaf104c348ac31e02dd653811
+          name: 'Ollama: Installed models, disk size'
+          type: DEPENDENT
+          key: ollama.models.installed.size
+          delay: '0'
+          units: B
+          description: 'Sum of the model sizes. Models can share files, so the real use can be lower.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - 'var sum = 0; JSON.parse(value).models.forEach(function (m) { sum += m.size; }); return sum;'
+          master_item:
+            key: ollama.get.tags
+          tags:
+            - tag: component
+              value: models
+        - uuid: a298f2c957b248f38ab25ad53e2d9acd
+          name: 'Ollama: Loaded models'
+          type: DEPENDENT
+          key: ollama.models.loaded
+          delay: '0'
+          description: 'Number of models in memory now.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.models.length()
+          master_item:
+            key: ollama.get.ps
+          tags:
+            - tag: component
+              value: models
+        - uuid: 4e5d366fcd4e493086a903ddcc32c0f4
+          name: 'Ollama: Speed'
+          type: DEPENDENT
+          key: ollama.speed
+          delay: '0'
+          value_type: FLOAT
+          units: tokens/s
+          description: 'Tokens per second of the speed test, without the loading time.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - 'var d = JSON.parse(value); return d.eval_count / d.eval_duration * 1e9;'
+          master_item:
+            key: ollama.get.generate
+          tags:
+            - tag: component
+              value: speed
+          triggers:
+            - uuid: 7f9f1216b40747a7b23aa17b4e0f7a7b
+              expression: 'max(/Ollama by HTTP/ollama.speed,#3)<{$OLLAMA.SPEED.MIN}'
+              name: 'Ollama: Answers are slow'
+              priority: WARNING
+              description: 'The last 3 speed tests are under {$OLLAMA.SPEED.MIN} tokens per second.'
+              tags:
+                - tag: scope
+                  value: performance
+        - uuid: 1f5402ed15a84c728032e45f0605e590
+          name: 'Ollama: Status'
+          type: DEPENDENT
+          key: ollama.status
+          delay: '0'
+          description: '1 when the API gives its version, 0 when it does not.'
+          valuemap:
+            name: 'Ollama status'
+          preprocessing:
+            - type: REGEX
+              parameters:
+                - '"version"'
+                - '1'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+          master_item:
+            key: ollama.get.version
+          tags:
+            - tag: component
+              value: health
+          triggers:
+            - uuid: 66b84deea6f840639e59b1dc84bc599c
+              expression: 'max(/Ollama by HTTP/ollama.status,3m)=0'
+              name: 'Ollama: API is not answering'
+              priority: HIGH
+              description: 'No valid answer from /api/version for 3 minutes.'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 7bfd969d16c4404ab91441173399f3c1
+          name: 'Ollama: Speed test, loading time'
+          type: DEPENDENT
+          key: ollama.test.load
+          delay: '0'
+          value_type: FLOAT
+          units: s
+          description: 'Time to load the model. Close to 0 when it was already in memory.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.load_duration
+            - type: MULTIPLIER
+              parameters:
+                - '1.0E-9'
+          master_item:
+            key: ollama.get.generate
+          tags:
+            - tag: component
+              value: speed
+        - uuid: a928bd250052445c9eaa54b9638d507c
+          name: 'Ollama: Speed test, total time'
+          type: DEPENDENT
+          key: ollama.test.total
+          delay: '0'
+          value_type: FLOAT
+          units: s
+          description: 'Full time of the answer, loading included.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.total_duration
+            - type: MULTIPLIER
+              parameters:
+                - '1.0E-9'
+          master_item:
+            key: ollama.get.generate
+          tags:
+            - tag: component
+              value: speed
+        - uuid: c0ec53245da8442abd3dbadc19ef875d
+          name: 'Ollama: Version'
+          type: DEPENDENT
+          key: ollama.version
+          delay: '0'
+          value_type: CHAR
+          trends: '0'
+          description: 'Version of the Ollama server.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.version
+              error_handler: DISCARD_VALUE
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          master_item:
+            key: ollama.get.version
+          tags:
+            - tag: component
+              value: system
+          triggers:
+            - uuid: 6e55494b3bc3431dafd24298a6d7b8fa
+              expression: 'last(/Ollama by HTTP/ollama.version,#1)<>last(/Ollama by HTTP/ollama.version,#2) and length(last(/Ollama by HTTP/ollama.version))>0'
+              name: 'Ollama: Version has changed'
+              priority: INFO
+              description: 'Ollama was updated or downgraded. Close it by hand.'
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: notice
+      discovery_rules:
+        - uuid: a292b7c963a547859c30422e644ce369
+          name: 'Ollama: Model discovery'
+          type: DEPENDENT
+          key: ollama.models.discovery
+          delay: '0'
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#MODEL}'
+                value: '{$OLLAMA.MODEL.MATCHES}'
+                formulaid: A
+              - macro: '{#MODEL}'
+                value: '{$OLLAMA.MODEL.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+                formulaid: B
+          description: 'Finds the installed models.'
+          item_prototypes:
+            - uuid: 2a57c4c01c6a46f9ae0001d2c126a7cb
+              name: 'Ollama: Model [{#MODEL}]: Loaded'
+              type: DEPENDENT
+              key: 'ollama.model.loaded["{#MODEL}"]'
+              delay: '0'
+              description: '1 when the model is in memory.'
+              valuemap:
+                name: 'Ollama model'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.models[?(@.name == "{#MODEL}")].length()'
+              master_item:
+                key: ollama.get.ps
+              tags:
+                - tag: component
+                  value: models
+                - tag: model
+                  value: '{#MODEL}'
+            - uuid: 7bbdabf93ee1481bb3dd4ac4d937ef44
+              name: 'Ollama: Model [{#MODEL}]: Memory'
+              type: DEPENDENT
+              key: 'ollama.model.memory["{#MODEL}"]'
+              delay: '0'
+              units: B
+              description: 'Memory of the model, 0 when it is not loaded.'
+              preprocessing:
+                - type: JAVASCRIPT
+                  parameters:
+                    - 'var sum = 0; JSON.parse(value).models.forEach(function (m) { if (m.name === "{#MODEL}") { sum += m.size; } }); return sum;'
+              master_item:
+                key: ollama.get.ps
+              tags:
+                - tag: component
+                  value: memory
+                - tag: model
+                  value: '{#MODEL}'
+          master_item:
+            key: ollama.get.tags
+          lld_macro_paths:
+            - lld_macro: '{#MODEL}'
+              path: $.name
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.models
+      tags:
+        - tag: class
+          value: software
+        - tag: target
+          value: ollama
+      macros:
+        - macro: '{$OLLAMA.MODEL.MATCHES}'
+          value: '.*'
+          description: 'Models to discover.'
+        - macro: '{$OLLAMA.MODEL.NOT_MATCHES}'
+          value: CHANGE_IF_NEEDED
+          description: 'Models to leave out.'
+        - macro: '{$OLLAMA.PORT}'
+          value: '11434'
+          description: 'Port of the API.'
+        - macro: '{$OLLAMA.SCHEME}'
+          value: http
+          description: 'http or https.'
+        - macro: '{$OLLAMA.SPEED.MIN}'
+          value: '1'
+          description: 'Alert when the speed is under this number of tokens per second.'
+        - macro: '{$OLLAMA.TEST.INTERVAL}'
+          value: 1h
+          description: 'Time between two speed tests.'
+        - macro: '{$OLLAMA.TEST.MODEL}'
+          description: 'Model of the speed test, for example mistral:7b.'
+        - macro: '{$OLLAMA.TEST.TIMEOUT}'
+          value: 60s
+          description: 'Longest time for one speed test, loading included.'
+      valuemaps:
+        - uuid: b76dec3bf2084c01a56338a79fc54f0e
+          name: 'Ollama model'
+          mappings:
+            - value: '0'
+              newvalue: 'Not loaded'
+            - value: '1'
+              newvalue: Loaded
+        - uuid: dc613a6c711b4ab4b56355f2d28ea10d
+          name: 'Ollama status'
+          mappings:
+            - value: '0'
+              newvalue: Down
+            - value: '1'
+              newvalue: Up
