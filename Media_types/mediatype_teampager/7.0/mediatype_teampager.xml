@@ -1,0 +1,300 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<zabbix_export>
+  <version>7.0</version>
+  <media_types>
+    <media_type>
+      <name>TeamPager</name>
+      <type>WEBHOOK</type>
+      <parameters>
+        <parameter>
+          <name>alert_message</name>
+          <value>{ALERT.MESSAGE}</value>
+        </parameter>
+        <parameter>
+          <name>alert_subject</name>
+          <value>{ALERT.SUBJECT}</value>
+        </parameter>
+        <parameter>
+          <name>event_id</name>
+          <value>{EVENT.ID}</value>
+        </parameter>
+        <parameter>
+          <name>event_source</name>
+          <value>{EVENT.SOURCE}</value>
+        </parameter>
+        <parameter>
+          <name>event_update_status</name>
+          <value>{EVENT.UPDATE.STATUS}</value>
+        </parameter>
+        <parameter>
+          <name>event_value</name>
+          <value>{EVENT.VALUE}</value>
+        </parameter>
+        <parameter>
+          <name>HTTPProxy</name>
+        </parameter>
+        <parameter>
+          <name>teampager_secret</name>
+          <value>&lt;PUT YOUR WEBHOOK SECRET HERE&gt;</value>
+        </parameter>
+        <parameter>
+          <name>teampager_url</name>
+          <value>&lt;PUT YOUR WEBHOOK URL HERE&gt;</value>
+        </parameter>
+        <parameter>
+          <name>trigger_id</name>
+          <value>{TRIGGER.ID}</value>
+        </parameter>
+        <parameter>
+          <name>zabbix_url</name>
+          <value>{$ZABBIX.URL}</value>
+        </parameter>
+      </parameters>
+      <status>DISABLED</status>
+      <script>var TeamPager = {
+    url: null,
+    secret: null,
+    proxy: null,
+
+    setParams: function (params) {
+        if (typeof params !== 'object' || params === null) {
+            throw 'Incorrect parameters value. The value must be an object.';
+        }
+
+        ['teampager_url', 'teampager_secret'].forEach(function (field) {
+            if (typeof params[field] !== 'string' || params[field].trim() === ''
+                    || /^&lt;.*&gt;$/.test(params[field].trim())) {
+                throw 'Parameter "' + field + '" is not set. Copy the webhook URL and the webhook secret '
+                    + 'from TeamPager (Organization &gt; Integrations).';
+            }
+        });
+
+        if (!/^https?:\/\/[^\s]+$/i.test(params.teampager_url.trim())) {
+            throw 'Incorrect value "' + params.teampager_url + '" for "teampager_url" parameter. '
+                + 'Must be the webhook URL shown in TeamPager, for example '
+                + 'https://hooks.teampager.io/webhooks/&lt;organization ID&gt;.';
+        }
+
+        TeamPager.url = params.teampager_url.trim();
+        TeamPager.secret = params.teampager_secret.trim();
+        TeamPager.proxy = params.HTTPProxy;
+    },
+
+    send: function (data) {
+        var request = new HttpRequest(),
+            response;
+
+        if (typeof TeamPager.proxy === 'string' &amp;&amp; TeamPager.proxy.trim() !== '') {
+            request.setProxy(TeamPager.proxy);
+        }
+
+        request.addHeader('Content-Type: application/json');
+        request.addHeader('X-Webhook-Key: ' + TeamPager.secret);
+
+        Zabbix.log(4, '[ TeamPager Webhook ] Sending "' + data.status + '" for ' + data.dedupKey);
+        response = request.post(TeamPager.url, JSON.stringify(data));
+        Zabbix.log(4, '[ TeamPager Webhook ] Received response with status code ' + request.getStatus()
+            + ': ' + response);
+
+        if (request.getStatus() &lt; 200 || request.getStatus() &gt;= 300) {
+            var message = 'Request failed with status code ' + request.getStatus();
+
+            try {
+                var body = JSON.parse(response);
+
+                if (body !== null &amp;&amp; typeof body.error === 'string') {
+                    message += ': ' + body.error;
+                }
+            }
+            catch (error) {
+                // Not a TeamPager response (proxy or wrong URL): keep the status code only.
+            }
+
+            if (request.getStatus() === 401) {
+                message += '. Check the webhook secret.';
+            }
+
+            throw message;
+        }
+    }
+};
+
+try {
+    var params = JSON.parse(value),
+        maxMessageLength = 65536,
+        data = {};
+
+    TeamPager.setParams(params);
+
+    if (['0', '1', '2', '3', '4'].indexOf(params.event_source) === -1) {
+        throw 'Incorrect value "' + params.event_source + '" for "event_source" parameter. Must be 0-4.';
+    }
+
+    // Trigger, internal and service events can recover; discovery and autoregistration events cannot.
+    var canRecover = ['0', '3', '4'].indexOf(params.event_source) !== -1;
+
+    if (canRecover &amp;&amp; params.event_value !== '0' &amp;&amp; params.event_value !== '1') {
+        throw 'Incorrect value "' + params.event_value + '" for "event_value" parameter. Must be 0 or 1.';
+    }
+
+    if (!/^\d+$/.test(params.event_id)) {
+        throw 'Incorrect value "' + params.event_id + '" for "event_id" parameter. Must be a positive integer.';
+    }
+
+    if (typeof params.alert_subject !== 'string' || params.alert_subject.trim() === '') {
+        throw 'Parameter "alert_subject" is empty. Check the message template of this media type.';
+    }
+
+    if (typeof params.alert_message !== 'string') {
+        params.alert_message = '';
+    }
+
+    // Acknowledgements and comments are not sent: the page is acknowledged in TeamPager.
+    if (canRecover &amp;&amp; params.event_update_status === '1') {
+        return 'OK';
+    }
+
+    data.summary = params.alert_subject;
+    data.message = params.alert_message;
+    data.dedupKey = 'zabbix-' + params.event_id;
+    data.status = (canRecover &amp;&amp; params.event_value === '0') ? 'resolved' : 'firing';
+
+    if (params.event_source === '0' &amp;&amp; /^https?:\/\//i.test(params.zabbix_url)
+            &amp;&amp; /^\d+$/.test(params.trigger_id)) {
+        data.message += '\n\n' + params.zabbix_url.replace(/\/+$/, '')
+            + '/tr_events.php?triggerid=' + params.trigger_id + '&amp;eventid=' + params.event_id;
+    }
+
+    if (data.message.length &gt; maxMessageLength) {
+        data.message = data.message.substring(0, maxMessageLength);
+    }
+
+    TeamPager.send(data);
+
+    return 'OK';
+}
+catch (error) {
+    Zabbix.log(4, '[ TeamPager Webhook ] ERROR: ' + error);
+    throw 'Sending failed: ' + error;
+}
+</script>
+      <description>Pages the on-call person in TeamPager (https://www.teampager.io) and resolves the page when the problem is resolved.
+
+Set teampager_url and teampager_secret to the webhook URL and webhook secret shown in TeamPager (Organization &gt; Integrations).
+Optionally set the global macro {$ZABBIX.URL} so that pages link back to the problem.
+Add the TeamPager media to a user ("Send to" is not used) and notify that user in both the operations and the recovery operations of an action.
+
+See README.md for details.</description>
+      <message_templates>
+        <message_template>
+          <event_source>TRIGGERS</event_source>
+          <operation_mode>PROBLEM</operation_mode>
+          <subject>Problem: {EVENT.NAME}</subject>
+          <message>Problem started at {EVENT.TIME} on {EVENT.DATE}
+Problem name: {EVENT.NAME}
+Host: {HOST.NAME}
+Severity: {EVENT.SEVERITY}
+Operational data: {EVENT.OPDATA}
+Original problem ID: {EVENT.ID}
+{TRIGGER.URL}</message>
+        </message_template>
+        <message_template>
+          <event_source>TRIGGERS</event_source>
+          <operation_mode>RECOVERY</operation_mode>
+          <subject>Resolved in {EVENT.DURATION}: {EVENT.NAME}</subject>
+          <message>Problem has been resolved in {EVENT.DURATION} at {EVENT.RECOVERY.TIME} on {EVENT.RECOVERY.DATE}
+Problem name: {EVENT.NAME}
+Host: {HOST.NAME}
+Severity: {EVENT.SEVERITY}
+Original problem ID: {EVENT.ID}
+{TRIGGER.URL}</message>
+        </message_template>
+        <message_template>
+          <event_source>TRIGGERS</event_source>
+          <operation_mode>UPDATE</operation_mode>
+          <subject>Updated problem in {EVENT.AGE}: {EVENT.NAME}</subject>
+          <message>{USER.FULLNAME} {EVENT.UPDATE.ACTION} problem at {EVENT.UPDATE.DATE} {EVENT.UPDATE.TIME}.
+{EVENT.UPDATE.MESSAGE}
+
+Current problem status is {EVENT.STATUS}, age is {EVENT.AGE}, acknowledged: {EVENT.ACK.STATUS}.</message>
+        </message_template>
+        <message_template>
+          <event_source>DISCOVERY</event_source>
+          <operation_mode>PROBLEM</operation_mode>
+          <subject>Discovery: {DISCOVERY.DEVICE.STATUS} {DISCOVERY.DEVICE.IPADDRESS}</subject>
+          <message>Discovery rule: {DISCOVERY.RULE.NAME}
+
+Device IP: {DISCOVERY.DEVICE.IPADDRESS}
+Device DNS: {DISCOVERY.DEVICE.DNS}
+Device status: {DISCOVERY.DEVICE.STATUS}
+Device uptime: {DISCOVERY.DEVICE.UPTIME}
+
+Device service name: {DISCOVERY.SERVICE.NAME}
+Device service port: {DISCOVERY.SERVICE.PORT}
+Device service status: {DISCOVERY.SERVICE.STATUS}
+Device service uptime: {DISCOVERY.SERVICE.UPTIME}</message>
+        </message_template>
+        <message_template>
+          <event_source>AUTOREGISTRATION</event_source>
+          <operation_mode>PROBLEM</operation_mode>
+          <subject>Autoregistration: {HOST.HOST}</subject>
+          <message>Host name: {HOST.HOST}
+Host IP: {HOST.IP}
+Agent port: {HOST.PORT}</message>
+        </message_template>
+        <message_template>
+          <event_source>INTERNAL</event_source>
+          <operation_mode>PROBLEM</operation_mode>
+          <subject>[{EVENT.STATUS}] {EVENT.NAME}</subject>
+          <message>Problem started at {EVENT.TIME} on {EVENT.DATE}
+Problem name: {EVENT.NAME}
+Host: {HOST.NAME}
+Original problem ID: {EVENT.ID}</message>
+        </message_template>
+        <message_template>
+          <event_source>INTERNAL</event_source>
+          <operation_mode>RECOVERY</operation_mode>
+          <subject>[{EVENT.STATUS}] {EVENT.NAME}</subject>
+          <message>Problem has been resolved in {EVENT.DURATION} at {EVENT.RECOVERY.TIME} on {EVENT.RECOVERY.DATE}
+Problem name: {EVENT.NAME}
+Host: {HOST.NAME}
+Original problem ID: {EVENT.ID}</message>
+        </message_template>
+        <message_template>
+          <event_source>SERVICE</event_source>
+          <operation_mode>PROBLEM</operation_mode>
+          <subject>Service "{SERVICE.NAME}" problem: {EVENT.NAME}</subject>
+          <message>Service problem started at {EVENT.TIME} on {EVENT.DATE}
+Service problem name: {EVENT.NAME}
+Service: {SERVICE.NAME}
+Severity: {EVENT.SEVERITY}
+Original problem ID: {EVENT.ID}
+Service description: {SERVICE.DESCRIPTION}
+
+{SERVICE.ROOTCAUSE}</message>
+        </message_template>
+        <message_template>
+          <event_source>SERVICE</event_source>
+          <operation_mode>RECOVERY</operation_mode>
+          <subject>Service "{SERVICE.NAME}" resolved in {EVENT.DURATION}: {EVENT.NAME}</subject>
+          <message>Service "{SERVICE.NAME}" has been resolved at {EVENT.RECOVERY.TIME} on {EVENT.RECOVERY.DATE}
+Problem name: {EVENT.NAME}
+Problem duration: {EVENT.DURATION}
+Severity: {EVENT.SEVERITY}
+Original problem ID: {EVENT.ID}
+Service description: {SERVICE.DESCRIPTION}</message>
+        </message_template>
+        <message_template>
+          <event_source>SERVICE</event_source>
+          <operation_mode>UPDATE</operation_mode>
+          <subject>Changed "{SERVICE.NAME}" service status to {EVENT.UPDATE.SEVERITY} in {EVENT.AGE}</subject>
+          <message>Changed "{SERVICE.NAME}" service status to {EVENT.UPDATE.SEVERITY} at {EVENT.UPDATE.DATE} {EVENT.UPDATE.TIME}.
+Current problem age is {EVENT.AGE}.
+Service description: {SERVICE.DESCRIPTION}
+
+{SERVICE.ROOTCAUSE}</message>
+        </message_template>
+      </message_templates>
+    </media_type>
+  </media_types>
+</zabbix_export>
