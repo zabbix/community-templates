@@ -66,7 +66,15 @@ The template has a dashboard with the pages Overview, Storages and Cameras.
 | Nothing is recorded: there is no license | High | Recording is planned, but the license does not allow it |
 | Many cameras are offline at once | High | More than `{$BST.CAMERAS.OFFLINE.MAX}`% of the cameras do not answer |
 | Storage: error | High | The storage is not accessible, its disk is failing, recordings cannot be read |
-| There is no storage switched on for recording | Average | All storages are switched off or serve as backup |
+| There is no storage switched on for recording | Average | Cameras are set to record and there is no storage, or all storages are switched off or serve as backup |
+| The server does not connect all cameras | High | The server is short of memory or open files, and some cameras are not connected or recorded |
+| The search by description does not work | Warning | The search engine does not run or what it finds cannot be kept |
+| There is too little memory for the search by description | Warning | Less than 1 GiB of memory is free |
+| The search by description does not keep up with the cameras | Warning | A camera is looked at less often than every 15 seconds for 5 minutes |
+| There is no room for the search by description | Average | Less than 2 GiB is free on the disk with the data of the server |
+| The search by description holds only a part of the archive | Warning | The room for the search is enough for fewer days than the archive keeps |
+| The graphics card does not work in the search | Warning | The server has a suitable card without a driver or support for it, or the card failed |
+| The analytics do not work on all cameras | Warning | They are switched on for more cameras than the server takes at once |
 | Camera: error | Average | The camera is offline, refuses the login, or is not recorded though it should be |
 | Access controller, controller bridge: error | Average | No connection, or the bridge does not work |
 | Camera, storage, access controller, controller bridge: warning | Warning | The stream breaks, the frame rate is low, little space, a slow disk, a door alarm |
