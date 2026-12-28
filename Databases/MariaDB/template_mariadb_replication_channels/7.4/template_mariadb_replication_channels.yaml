@@ -1,0 +1,432 @@
+zabbix_export:
+  version: '7.4'
+  template_groups:
+    - uuid: 748ad4d098d447d492bb935c907f652f
+      name: Templates/Databases
+  templates:
+    - uuid: f92b8592d57f4ccc9549b12785270c78
+      template: MariaDB replication channels by Zabbix agent 2
+      name: MariaDB replication channels by Zabbix agent 2
+      description: Discover named and unnamed MariaDB replication channels with a single Agent 2 MySQL custom query. Install the supplied SQL file and configure the MySQL connection macros before linking. Use only on replicas. See the README for setup and alert semantics.
+      groups:
+        - name: Templates/Databases
+      items:
+        - uuid: b741566302854834aa9a60158deee71b
+          name: 'MariaDB replication: Get all channels'
+          key: mysql.custom.query["{$MYSQL.DSN}","{$MYSQL.USER}","{$MYSQL.PASSWORD}","mariadb_replication_channels"]
+          delay: 1m
+          history: '0'
+          value_type: TEXT
+          description: Poll the configured MariaDB instance once. Keep only the fields used for channel discovery and metrics. The raw result is not retained in item history.
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |-
+                  // Convert the Agent 2 result to a small, stable set of channel metrics.
+                  var rows, i, row, id, io, sql, delay, lag, state, sample;
+                  var result = {inventory: [], channels: {}, count: 0};
+
+                  function number(field, nullable) {
+                      if (nullable && (field === null || field === '' || field === 'NULL')) {
+                          return null;
+                      }
+                      if (!/^[0-9]+$/.test(String(field)) || Number(field) > 9007199254740991) {
+                          throw 'Invalid numeric field in MariaDB replication status.';
+                      }
+                      return Number(field);
+                  }
+
+                  function label(name, key) {
+                      if (name === '') {
+                          return '(default)';
+                      }
+                      // Keep characters that could be interpreted as macros out of display names.
+                      var text = name.replace(/[^A-Za-z0-9_.-]/g, function (ch) {
+                          return '~' + ('0000' + ch.charCodeAt(0).toString(16)).slice(-4);
+                      });
+                      return text.length <= 120 ? text : text.slice(0, 100) + '...' + key.slice(1, 13);
+                  }
+
+                  try {
+                      rows = JSON.parse(value);
+                  } catch (e) {
+                      throw 'Expected a JSON result from the MariaDB replication query.';
+                  }
+                  // The MySQL plugin serializes an empty row set as null on some releases.
+                  if (rows === null) {
+                      rows = [];
+                  }
+                  if (!Array.isArray(rows)) {
+                      throw 'Expected a list of MariaDB replication channels.';
+                  }
+
+                  for (i = 0; i < rows.length; i++) {
+                      row = rows[i];
+                      if (!row || typeof row.Connection_name !== 'string') {
+                          throw 'Missing Connection_name. Use SHOW ALL REPLICAS STATUS.';
+                      }
+                      id = 'c' + sha256('channel:' + row.Connection_name);
+                      if (result.channels[id]) {
+                          throw 'Duplicate replication channel in the result.';
+                      }
+                      io = row.Slave_IO_Running;
+                      sql = row.Slave_SQL_Running;
+                      if ((io !== 'Yes' && io !== 'No' && io !== 'Connecting') ||
+                              (sql !== 'Yes' && sql !== 'No')) {
+                          throw 'Missing or invalid replication thread state.';
+                      }
+                      delay = number(row.SQL_Delay, false);
+                      lag = number(row.Seconds_Behind_Master, true);
+                      if (io !== 'Yes' && sql !== 'Yes') {
+                          state = 3;
+                      } else if (sql !== 'Yes') {
+                          state = 2;
+                      } else if (io !== 'Yes') {
+                          state = io === 'Connecting' ? 4 : 1;
+                      } else {
+                          state = lag === null ? 5 : 0;
+                      }
+                      sample = {
+                          state: state,
+                          io: io === 'Yes' ? 1 : (io === 'Connecting' ? 2 : 0),
+                          sql: sql === 'Yes' ? 1 : 0,
+                          delay: delay,
+                          io_errno: number(row.Last_IO_Errno, false),
+                          sql_errno: number(row.Last_SQL_Errno, false)
+                      };
+                      if (lag !== null) {
+                          sample.lag = lag;
+                          if (state === 0) {
+                              sample.excess = Math.max(0, lag - delay);
+                          }
+                      }
+                      result.inventory.push({id: id, name: label(row.Connection_name, id)});
+                      result.channels[id] = sample;
+                  }
+                  // A change in the order of the rows alone should not trigger discovery.
+                  result.inventory.sort(function (a, b) { return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0); });
+                  result.count = rows.length;
+                  return JSON.stringify(result);
+          tags:
+            - tag: component
+              value: replication
+        - uuid: 34cb1221acb3467c90ed1211bcf45381
+          name: 'MariaDB replication: Number of channels'
+          type: DEPENDENT
+          key: mariadb.repl.channels
+          history: 7d
+          description: Number of configured channels, including stopped and unnamed connections.
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.count
+          master_item:
+            key: mysql.custom.query["{$MYSQL.DSN}","{$MYSQL.USER}","{$MYSQL.PASSWORD}","mariadb_replication_channels"]
+          tags:
+            - tag: component
+              value: replication
+          triggers:
+            - uuid: adfc54053bae42919bea067b3087157a
+              expression: nodata(/MariaDB replication channels by Zabbix agent 2/mariadb.repl.channels,5m)=1
+              name: 'MariaDB: No replication status samples for 5 minutes'
+              priority: WARNING
+              description: Check agent availability, the named SQL query, database authentication and the replication monitor privilege. An empty successful query is a valid sample.
+              tags:
+                - tag: component
+                  value: replication
+                - tag: scope
+                  value: availability
+            - uuid: 0caaa7337fc04b45b984fb7aa76e5934
+              expression: count(/MariaDB replication channels by Zabbix agent 2/mariadb.repl.channels,4m)>=3 and max(/MariaDB replication channels by Zabbix agent 2/mariadb.repl.channels,#3)=0
+              name: 'MariaDB: No replication channels found'
+              priority: HIGH
+              description: Three consecutive valid polls found no channel. Link this template only to instances expected to run replication.
+              tags:
+                - tag: component
+                  value: replication
+                - tag: scope
+                  value: availability
+      discovery_rules:
+        - uuid: 31e3b10230a14e8e8a39de421f23296f
+          name: MariaDB replication channel discovery
+          type: DEPENDENT
+          key: mariadb.repl.channel.discovery
+          lifetime: 30d
+          enabled_lifetime_type: DISABLE_AFTER
+          enabled_lifetime: 7d
+          description: Identify each connection by its name. The unnamed default connection has its own identity. Repointing a channel to a new source preserves its history.
+          item_prototypes:
+            - uuid: a31553cd0df44fc8b61f6edf8b4eff20
+              name: 'MariaDB channel [{#CHANNEL.NAME}]: State'
+              type: DEPENDENT
+              key: mariadb.repl.channel.state[{#CHANNEL.ID}]
+              history: 7d
+              description: A single state per channel. A missing row on a successful poll is distinct from transport or SQL errors.
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.channels.{#CHANNEL.ID}.state
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '6'
+              master_item:
+                key: mysql.custom.query["{$MYSQL.DSN}","{$MYSQL.USER}","{$MYSQL.PASSWORD}","mariadb_replication_channels"]
+              tags:
+                - tag: component
+                  value: replication
+                - tag: channel
+                  value: '{#CHANNEL.NAME}'
+              valuemap:
+                name: MariaDB channel state
+            - uuid: b678054386ed4e52bb5612e408ea11fd
+              name: 'MariaDB channel [{#CHANNEL.NAME}]: I/O thread'
+              type: DEPENDENT
+              key: mariadb.repl.channel.io[{#CHANNEL.ID}]
+              history: 7d
+              description: Receiver status. Connecting is distinct from a stopped receiver.
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.channels.{#CHANNEL.ID}.io
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: mysql.custom.query["{$MYSQL.DSN}","{$MYSQL.USER}","{$MYSQL.PASSWORD}","mariadb_replication_channels"]
+              tags:
+                - tag: component
+                  value: replication
+                - tag: channel
+                  value: '{#CHANNEL.NAME}'
+              valuemap:
+                name: MariaDB I/O thread
+            - uuid: 0ce20dd9251141acbd0d17dfc7071e1e
+              name: 'MariaDB channel [{#CHANNEL.NAME}]: SQL thread'
+              type: DEPENDENT
+              key: mariadb.repl.channel.sql[{#CHANNEL.ID}]
+              history: 7d
+              description: Whether the applier thread is running.
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.channels.{#CHANNEL.ID}.sql
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: mysql.custom.query["{$MYSQL.DSN}","{$MYSQL.USER}","{$MYSQL.PASSWORD}","mariadb_replication_channels"]
+              tags:
+                - tag: component
+                  value: replication
+                - tag: channel
+                  value: '{#CHANNEL.NAME}'
+              valuemap:
+                name: MariaDB SQL thread
+            - uuid: 0f6c053273be41568aa08c0513542b46
+              name: 'MariaDB channel [{#CHANNEL.NAME}]: Configured delay'
+              type: DEPENDENT
+              key: mariadb.repl.channel.delay[{#CHANNEL.ID}]
+              history: 7d
+              description: SQL_Delay reported by this channel. An intentional delay is not an alarm condition.
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.channels.{#CHANNEL.ID}.delay
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: mysql.custom.query["{$MYSQL.DSN}","{$MYSQL.USER}","{$MYSQL.PASSWORD}","mariadb_replication_channels"]
+              tags:
+                - tag: component
+                  value: replication
+                - tag: channel
+                  value: '{#CHANNEL.NAME}'
+              units: s
+            - uuid: 78dee55a78cd40e9b97149306c2816e6
+              name: 'MariaDB channel [{#CHANNEL.NAME}]: Reported lag'
+              type: DEPENDENT
+              key: mariadb.repl.channel.lag[{#CHANNEL.ID}]
+              history: 7d
+              description: Seconds_Behind_Master as reported by MariaDB. Unknown values produce no sample.
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.channels.{#CHANNEL.ID}.lag
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: mysql.custom.query["{$MYSQL.DSN}","{$MYSQL.USER}","{$MYSQL.PASSWORD}","mariadb_replication_channels"]
+              tags:
+                - tag: component
+                  value: replication
+                - tag: channel
+                  value: '{#CHANNEL.NAME}'
+              units: s
+            - uuid: 8617e61a4b9a4df5b071d86eea6e9224
+              name: 'MariaDB channel [{#CHANNEL.NAME}]: Lag beyond configured delay'
+              type: DEPENDENT
+              key: mariadb.repl.channel.excess[{#CHANNEL.ID}]
+              history: 7d
+              description: Positive difference between reported lag and SQL_Delay. Only recorded when both threads are running and lag is known.
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.channels.{#CHANNEL.ID}.excess
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: mysql.custom.query["{$MYSQL.DSN}","{$MYSQL.USER}","{$MYSQL.PASSWORD}","mariadb_replication_channels"]
+              tags:
+                - tag: component
+                  value: replication
+                - tag: channel
+                  value: '{#CHANNEL.NAME}'
+              units: s
+            - uuid: cc6d67cb58874cb4adbbe2a8eb7ab029
+              name: 'MariaDB channel [{#CHANNEL.NAME}]: Last I/O error number'
+              type: DEPENDENT
+              key: mariadb.repl.channel.io_errno[{#CHANNEL.ID}]
+              history: 7d
+              description: Last_IO_Errno may describe a previous failure. Use the thread state to assess current health.
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.channels.{#CHANNEL.ID}.io_errno
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: mysql.custom.query["{$MYSQL.DSN}","{$MYSQL.USER}","{$MYSQL.PASSWORD}","mariadb_replication_channels"]
+              tags:
+                - tag: component
+                  value: replication
+                - tag: channel
+                  value: '{#CHANNEL.NAME}'
+            - uuid: 93cba31fb3904d51810b7349f54ab5b4
+              name: 'MariaDB channel [{#CHANNEL.NAME}]: Last SQL error number'
+              type: DEPENDENT
+              key: mariadb.repl.channel.sql_errno[{#CHANNEL.ID}]
+              history: 7d
+              description: Last_SQL_Errno may describe a previous failure. No SQL statements or error text are retained.
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.channels.{#CHANNEL.ID}.sql_errno
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: mysql.custom.query["{$MYSQL.DSN}","{$MYSQL.USER}","{$MYSQL.PASSWORD}","mariadb_replication_channels"]
+              tags:
+                - tag: component
+                  value: replication
+                - tag: channel
+                  value: '{#CHANNEL.NAME}'
+          master_item:
+            key: mysql.custom.query["{$MYSQL.DSN}","{$MYSQL.USER}","{$MYSQL.PASSWORD}","mariadb_replication_channels"]
+          lld_macro_paths:
+            - lld_macro: '{#CHANNEL.ID}'
+              path: $.id
+            - lld_macro: '{#CHANNEL.NAME}'
+              path: $.name
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.inventory
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          trigger_prototypes:
+            - uuid: a476f00198e0467d9701943a433db17c
+              expression: count(/MariaDB replication channels by Zabbix agent 2/mariadb.repl.channel.state[{#CHANNEL.ID}],4m)>=3 and min(/MariaDB replication channels by Zabbix agent 2/mariadb.repl.channel.state[{#CHANNEL.ID}],#3)>0 and last(/MariaDB replication channels by Zabbix agent 2/mariadb.repl.channels)>0
+              name: 'MariaDB: Replication channel [{#CHANNEL.NAME}] is not healthy'
+              priority: HIGH
+              description: The channel is missing, a thread is unavailable or lag is unknown for three consecutive samples. Inspect the channel state. If every channel disappears, only the instance-wide alert applies.
+              tags:
+                - tag: component
+                  value: replication
+                - tag: channel
+                  value: '{#CHANNEL.NAME}'
+                - tag: scope
+                  value: availability
+              opdata: 'State: {ITEM.LASTVALUE1}'
+            - uuid: d574e8f14b6a46238ccf7397510e4b20
+              expression: count(/MariaDB replication channels by Zabbix agent 2/mariadb.repl.channel.excess[{#CHANNEL.ID}],6m)>=5 and min(/MariaDB replication channels by Zabbix agent 2/mariadb.repl.channel.excess[{#CHANNEL.ID}],#5)>{$MARIADB.REPL.EXCESS.MAX} and max(/MariaDB replication channels by Zabbix agent 2/mariadb.repl.channel.state[{#CHANNEL.ID}],#5)=0
+              name: 'MariaDB: Replication channel [{#CHANNEL.NAME}] exceeds the configured delay'
+              priority: WARNING
+              description: Only additional lag counts. Five recent healthy polls must exceed the allowance in seconds. Check source load, network throughput and the SQL applier.
+              tags:
+                - tag: component
+                  value: replication
+                - tag: channel
+                  value: '{#CHANNEL.NAME}'
+                - tag: scope
+                  value: performance
+              opdata: 'Excess: {ITEM.LASTVALUE1}'
+          graph_prototypes:
+            - uuid: 5a9bad6af2a548ae8dba16ce95fe11ec
+              name: 'MariaDB channel [{#CHANNEL.NAME}]: Reported lag, configured delay and excess'
+              graph_items:
+                - sortorder: '0'
+                  color: '0072B2'
+                  item:
+                    host: MariaDB replication channels by Zabbix agent 2
+                    key: mariadb.repl.channel.lag[{#CHANNEL.ID}]
+                - sortorder: '1'
+                  color: '009E73'
+                  item:
+                    host: MariaDB replication channels by Zabbix agent 2
+                    key: mariadb.repl.channel.delay[{#CHANNEL.ID}]
+                  drawtype: DASHED_LINE
+                - sortorder: '2'
+                  color: 'D55E00'
+                  item:
+                    host: MariaDB replication channels by Zabbix agent 2
+                    key: mariadb.repl.channel.excess[{#CHANNEL.ID}]
+                  yaxisside: RIGHT
+            - uuid: d8d5f15c36e44a56b5ece343cfd82ec4
+              name: 'MariaDB channel [{#CHANNEL.NAME}]: Replication thread states'
+              graph_items:
+                - sortorder: '0'
+                  color: '0072B2'
+                  item:
+                    host: MariaDB replication channels by Zabbix agent 2
+                    key: mariadb.repl.channel.io[{#CHANNEL.ID}]
+                  drawtype: BOLD_LINE
+                - sortorder: '1'
+                  color: 'E69F00'
+                  item:
+                    host: MariaDB replication channels by Zabbix agent 2
+                    key: mariadb.repl.channel.sql[{#CHANNEL.ID}]
+                  drawtype: DASHED_LINE
+      tags:
+        - tag: class
+          value: database
+        - tag: target
+          value: mariadb
+      macros:
+        - macro: '{$MARIADB.REPL.EXCESS.MAX}'
+          value: '60'
+          description: Maximum sustained lag beyond each channel’s configured SQL delay, in seconds.
+      valuemaps:
+        - uuid: 6a31567bde3346f3907c07c8499692c7
+          name: MariaDB channel state
+          mappings:
+            - value: '0'
+              newvalue: Running
+            - value: '1'
+              newvalue: I/O thread stopped
+            - value: '2'
+              newvalue: SQL thread stopped
+            - value: '3'
+              newvalue: Both threads unavailable
+            - value: '4'
+              newvalue: I/O thread connecting
+            - value: '5'
+              newvalue: Lag unavailable
+            - value: '6'
+              newvalue: Channel missing
+        - uuid: 83db3108d9e446329ac62ef1bc359c76
+          name: MariaDB I/O thread
+          mappings:
+            - value: '0'
+              newvalue: Stopped
+            - value: '1'
+              newvalue: Running
+            - value: '2'
+              newvalue: Connecting
+        - uuid: fac24cd07aa1455285389c33ff50bba1
+          name: MariaDB SQL thread
+          mappings:
+            - value: '0'
+              newvalue: Stopped
+            - value: '1'
+              newvalue: Running
