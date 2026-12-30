@@ -729,6 +729,7 @@ This repository is dedicated to templates that are created and maintained by Zab
         * [SNMP - ServerCheck.com - SensorGateway](SCADA_IoT_Energy_Home_Automation_Industrial_monitoring/Monitoring_Equipment/template_check-sensorgateway)
         * [DCM SE-10](SCADA_IoT_Energy_Home_Automation_Industrial_monitoring/Monitoring_Equipment/template_dcm_se-10_2.0_snmp)
         * [DCM SE-10](SCADA_IoT_Energy_Home_Automation_Industrial_monitoring/Monitoring_Equipment/template_dcm_se-10_snmp)
+        * [DCM SE-10 by HTTP](SCADA_IoT_Energy_Home_Automation_Industrial_monitoring/Monitoring_Equipment/template_dcm_se10_http)
         * [DCM SW-10](SCADA_IoT_Energy_Home_Automation_Industrial_monitoring/Monitoring_Equipment/template_dcm_sw-10_snmp)
         * [DCM SW-11-DSP](SCADA_IoT_Energy_Home_Automation_Industrial_monitoring/Monitoring_Equipment/template_dcm_sw-11-dsp)
         * [DCM SW-8](SCADA_IoT_Energy_Home_Automation_Industrial_monitoring/Monitoring_Equipment/template_dcm_sw-8_snmp)
