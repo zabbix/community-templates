@@ -1,0 +1,586 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+  - uuid: 36bff6c29af64692839d077febfc7079
+    name: Templates/Network devices
+  templates:
+  - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000010
+    template: DCM SE-10 by HTTP
+    name: DCM SE-10 by HTTP
+    description: |-
+      HTTP template for DCM SE-10 environment monitors.
+
+      Setup:
+      1. The device must expose http://<device-ip>/status.xml with a <response> root.
+      2. Create a host, set the agent interface IP to the SE-10 address, and link this template.
+      3. Override {$SE10.PATH}, {$SE10.TIMEOUT} or {$SE10.HTTP.PROXY} if needed.
+
+      Threshold macros default to 25 °C / 30 °C and 60% humidity. Device-configured min/max limits are also monitored.
+      outputalarm is collected as its own field and is not used as an aggregate alarm.
+
+      Author: DCM / dpechman
+    groups:
+    - name: Templates/Network devices
+    items:
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000020
+      name: 'SE-10: Get XML data'
+      type: HTTP_AGENT
+      key: se10.xml.get
+      delay: '{$SE10.INTERVAL}'
+      history: 1h
+      value_type: TEXT
+      trends: '0'
+      description: Master HTTP GET of the SE-10 XML status endpoint. Dependent items extract each field.
+      timeout: '{$SE10.TIMEOUT}'
+      url: '{$SE10.SCHEME}://{HOST.CONN}{$SE10.PATH}'
+      status_codes: '200'
+      http_proxy: '{$SE10.HTTP.PROXY}'
+      tags:
+      - tag: component
+        value: raw
+      triggers:
+      - uuid: 98c2ad2f14ef4195add333249d090143
+        expression: nodata(/DCM SE-10 by HTTP/se10.xml.get,5m)=1
+        name: 'SE-10: Failed to fetch XML status'
+        event_name: 'SE-10: Failed to fetch XML status (or no data for 5m)'
+        priority: WARNING
+        description: Zabbix has not received XML data from the SE-10 for 5 minutes. Check network access, the host interface
+          IP, and http://<ip>/status.xml.
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000021
+      name: 'SE-10: Temperature'
+      type: DEPENDENT
+      key: se10.temperature
+      delay: '0'
+      value_type: FLOAT
+      units: '!°C'
+      description: Internal temperature reported by the SE-10.
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/temperature/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: environment
+      - tag: component
+        value: sensor
+      triggers:
+      - uuid: f4719529b06245828a69620947e1bd90
+        expression: min(/DCM SE-10 by HTTP/se10.temperature,5m)>last(/DCM SE-10 by HTTP/se10.temperature.max)
+        name: 'SE-10: Temperature is above the device maximum'
+        opdata: 'Value: {ITEM.LASTVALUE1}, max: {ITEM.LASTVALUE2}'
+        priority: WARNING
+        description: Internal temperature has remained above the upper limit configured in the SE-10 for 5 minutes.
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: 54d9290fc0644230a323826b37d6fc72
+        expression: max(/DCM SE-10 by HTTP/se10.temperature,5m)<last(/DCM SE-10 by HTTP/se10.temperature.min)
+        name: 'SE-10: Temperature is below the device minimum'
+        opdata: 'Value: {ITEM.LASTVALUE1}, min: {ITEM.LASTVALUE2}'
+        priority: WARNING
+        description: Internal temperature has remained below the lower limit configured in the SE-10 for 5 minutes.
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: c2cc138e079a4c879658b7d0be916170
+        expression: min(/DCM SE-10 by HTTP/se10.temperature,5m)>{$SE10.TEMPERATURE.MAX.WARN}
+        name: 'SE-10: Temperature is high'
+        event_name: 'SE-10: Temperature is high (over {$SE10.TEMPERATURE.MAX.WARN} °C for 5m)'
+        opdata: 'Value: {ITEM.LASTVALUE1}'
+        priority: AVERAGE
+        description: Internal temperature is above the warning threshold. Override {$SE10.TEMPERATURE.MAX.WARN} on the host
+          if needed.
+        tags:
+        - tag: scope
+          value: performance
+      - uuid: 1b36e78c240045d6a5affdbae8dab63e
+        expression: min(/DCM SE-10 by HTTP/se10.temperature,5m)>{$SE10.TEMPERATURE.MAX.CRIT}
+        name: 'SE-10: Temperature is critical'
+        event_name: 'SE-10: Temperature is critical (over {$SE10.TEMPERATURE.MAX.CRIT} °C for 5m)'
+        opdata: 'Value: {ITEM.LASTVALUE1}'
+        priority: HIGH
+        description: Internal temperature is above the critical threshold. Override {$SE10.TEMPERATURE.MAX.CRIT} on the host
+          if needed.
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000022
+      name: 'SE-10: Temperature max'
+      type: DEPENDENT
+      key: se10.temperature.max
+      delay: '0'
+      value_type: FLOAT
+      units: '!°C'
+      description: Upper temperature limit configured in the SE-10.
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/temperature_max/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: environment
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000023
+      name: 'SE-10: Temperature min'
+      type: DEPENDENT
+      key: se10.temperature.min
+      delay: '0'
+      value_type: FLOAT
+      units: '!°C'
+      description: Lower temperature limit configured in the SE-10.
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/temperature_min/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: environment
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000024
+      name: 'SE-10: Humidity'
+      type: DEPENDENT
+      key: se10.humidity
+      delay: '0'
+      value_type: FLOAT
+      units: '%'
+      description: Relative humidity reported by the SE-10.
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/humidity/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: environment
+      - tag: component
+        value: sensor
+      triggers:
+      - uuid: a719484fef1f4199905d9b150f014e66
+        expression: min(/DCM SE-10 by HTTP/se10.humidity,5m)>last(/DCM SE-10 by HTTP/se10.humidity.max)
+        name: 'SE-10: Humidity is above the device maximum'
+        opdata: 'Value: {ITEM.LASTVALUE1}, max: {ITEM.LASTVALUE2}'
+        priority: WARNING
+        description: Humidity has remained above the upper limit configured in the SE-10 for 5 minutes.
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: bc6ee9fc3cf040a095a9572a52738b86
+        expression: max(/DCM SE-10 by HTTP/se10.humidity,5m)<last(/DCM SE-10 by HTTP/se10.humidity.min)
+        name: 'SE-10: Humidity is below the device minimum'
+        opdata: 'Value: {ITEM.LASTVALUE1}, min: {ITEM.LASTVALUE2}'
+        priority: WARNING
+        description: Humidity has remained below the lower limit configured in the SE-10 for 5 minutes.
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: bef28f0241304da28b407846eb3c1730
+        expression: min(/DCM SE-10 by HTTP/se10.humidity,5m)>{$SE10.HUMIDITY.MAX.WARN}
+        name: 'SE-10: Humidity is high'
+        event_name: 'SE-10: Humidity is high (over {$SE10.HUMIDITY.MAX.WARN}% for 5m)'
+        opdata: 'Value: {ITEM.LASTVALUE1}'
+        priority: AVERAGE
+        description: Relative humidity is above the warning threshold. Override {$SE10.HUMIDITY.MAX.WARN} on the host if needed.
+        tags:
+        - tag: scope
+          value: performance
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000025
+      name: 'SE-10: Humidity max'
+      type: DEPENDENT
+      key: se10.humidity.max
+      delay: '0'
+      value_type: FLOAT
+      units: '%'
+      description: Upper humidity limit configured in the SE-10.
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/humidity_max/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: environment
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000026
+      name: 'SE-10: Humidity min'
+      type: DEPENDENT
+      key: se10.humidity.min
+      delay: '0'
+      value_type: FLOAT
+      units: '%'
+      description: Lower humidity limit configured in the SE-10.
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/humidity_min/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: environment
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000027
+      name: 'SE-10: External probe temperature'
+      type: DEPENDENT
+      key: se10.sonde
+      delay: '0'
+      value_type: FLOAT
+      units: '!°C'
+      description: Optional external probe temperature. The device reports ---- when the probe is absent; that value is stored
+        as -300 and probe triggers require a reading above -200.
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/sonde/text()
+      - type: STR_REPLACE
+        parameters:
+        - '----'
+        - '-300'
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: environment
+      - tag: component
+        value: sensor
+      triggers:
+      - uuid: 8e0143afeffb4c53bbf6b8732c2e4479
+        expression: min(/DCM SE-10 by HTTP/se10.sonde,5m)>-200 and min(/DCM SE-10 by HTTP/se10.sonde,5m)>last(/DCM SE-10 by
+          HTTP/se10.sonde.max)
+        name: 'SE-10: External probe is above the device maximum'
+        opdata: 'Value: {ITEM.LASTVALUE1}, max: {ITEM.LASTVALUE2}'
+        priority: WARNING
+        description: External probe temperature has remained above its configured upper limit for 5 minutes. Suppressed when
+          the probe is absent.
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: 0bf0bcdfd2784d3b91963ecbf98ee218
+        expression: min(/DCM SE-10 by HTTP/se10.sonde,5m)>-200 and max(/DCM SE-10 by HTTP/se10.sonde,5m)<last(/DCM SE-10 by
+          HTTP/se10.sonde.min)
+        name: 'SE-10: External probe is below the device minimum'
+        opdata: 'Value: {ITEM.LASTVALUE1}, min: {ITEM.LASTVALUE2}'
+        priority: WARNING
+        description: External probe temperature has remained below its configured lower limit for 5 minutes. Suppressed when
+          the probe is absent.
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: 148501af39c844df92ab0dac23d5f29f
+        expression: min(/DCM SE-10 by HTTP/se10.sonde,5m)>-200 and min(/DCM SE-10 by HTTP/se10.sonde,5m)>{$SE10.SONDE.MAX.WARN}
+        name: 'SE-10: External probe temperature is high'
+        event_name: 'SE-10: External probe temperature is high (over {$SE10.SONDE.MAX.WARN} °C for 5m)'
+        opdata: 'Value: {ITEM.LASTVALUE1}'
+        priority: AVERAGE
+        description: External probe temperature is above the warning threshold. Suppressed when the probe is absent.
+        tags:
+        - tag: scope
+          value: performance
+      - uuid: 3cd928887adf4918b8bde0e5cdb4fb74
+        expression: min(/DCM SE-10 by HTTP/se10.sonde,5m)>-200 and min(/DCM SE-10 by HTTP/se10.sonde,5m)>{$SE10.SONDE.MAX.CRIT}
+        name: 'SE-10: External probe temperature is critical'
+        event_name: 'SE-10: External probe temperature is critical (over {$SE10.SONDE.MAX.CRIT} °C for 5m)'
+        opdata: 'Value: {ITEM.LASTVALUE1}'
+        priority: HIGH
+        description: External probe temperature is above the critical threshold. Suppressed when the probe is absent.
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000028
+      name: 'SE-10: External probe max'
+      type: DEPENDENT
+      key: se10.sonde.max
+      delay: '0'
+      value_type: FLOAT
+      units: '!°C'
+      description: Upper external probe limit configured in the SE-10.
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/sonde_max/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: environment
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000029
+      name: 'SE-10: External probe min'
+      type: DEPENDENT
+      key: se10.sonde.min
+      delay: '0'
+      value_type: FLOAT
+      units: '!°C'
+      description: Lower external probe limit configured in the SE-10.
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/sonde_min/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: environment
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000030
+      name: 'SE-10: Dew point'
+      type: DEPENDENT
+      key: se10.dewpoint
+      delay: '0'
+      value_type: FLOAT
+      units: '!°C'
+      description: Dew point calculated by the SE-10.
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/dewpoint/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: environment
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000031
+      name: 'SE-10: Digital input 1'
+      type: DEPENDENT
+      key: se10.input1
+      delay: '0'
+      value_type: UNSIGNED
+      trends: '0'
+      description: 'Digital input 1. Possible values: 0 - Open / inactive; 1 - Active.'
+      valuemap:
+        name: SE-10 digital input state
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/input1/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: device
+      triggers:
+      - uuid: 9115f671f3a14ae6b2ab81acc566f328
+        expression: last(/DCM SE-10 by HTTP/se10.input1)=1
+        name: 'SE-10: Digital input 1 is active'
+        priority: WARNING
+        description: Digital input 1 is active. Check the input wiring and its normally open/normally closed mode.
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000032
+      name: 'SE-10: Digital input 2'
+      type: DEPENDENT
+      key: se10.input2
+      delay: '0'
+      value_type: UNSIGNED
+      trends: '0'
+      description: 'Digital input 2. Possible values: 0 - Open / inactive; 1 - Active.'
+      valuemap:
+        name: SE-10 digital input state
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/input2/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: device
+      triggers:
+      - uuid: 0be43894eeb542febdce737aa87e17f2
+        expression: last(/DCM SE-10 by HTTP/se10.input2)=1
+        name: 'SE-10: Digital input 2 is active'
+        priority: WARNING
+        description: Digital input 2 is active. Check the input wiring and its normally open/normally closed mode.
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000033
+      name: 'SE-10: Digital output 1'
+      type: DEPENDENT
+      key: se10.output1
+      delay: '0'
+      value_type: UNSIGNED
+      trends: '0'
+      description: Raw digital output 1 state.
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/output1/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: device
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000034
+      name: 'SE-10: Digital output 2'
+      type: DEPENDENT
+      key: se10.output2
+      delay: '0'
+      value_type: UNSIGNED
+      trends: '0'
+      description: Raw digital output 2 state.
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/output2/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: device
+    - uuid: 7d1f1c8d8e7a4ab8a6e77d0a10000035
+      name: 'SE-10: Output alarm'
+      type: DEPENDENT
+      key: se10.outputalarm
+      delay: '0'
+      value_type: UNSIGNED
+      trends: '0'
+      description: Raw outputalarm field from the device XML. This item is not an aggregate of other alarms; temperature,
+        humidity, probe and digital inputs are evaluated independently.
+      preprocessing:
+      - type: XMLPATH
+        parameters:
+        - /response/outputalarm/text()
+      master_item:
+        key: se10.xml.get
+      tags:
+      - tag: component
+        value: device
+      triggers:
+      - uuid: 9beee79850a543b5a114cee4284a3ddb
+        expression: last(/DCM SE-10 by HTTP/se10.outputalarm)=1
+        name: 'SE-10: Output alarm is active'
+        priority: WARNING
+        description: The device-reported outputalarm value is 1. This trigger monitors only that XML field.
+        tags:
+        - tag: scope
+          value: availability
+    tags:
+    - tag: class
+      value: device
+    - tag: target
+      value: dcm
+    - tag: target
+      value: se-10
+    macros:
+    - macro: '{$SE10.HTTP.PROXY}'
+      value: ''
+      description: Optional HTTP proxy for the SE-10 XML request.
+    - macro: '{$SE10.HUMIDITY.MAX.WARN}'
+      value: '60'
+      description: Humidity warning threshold in percent.
+    - macro: '{$SE10.INTERVAL}'
+      value: 1m
+      description: Polling interval for the SE-10 XML endpoint.
+    - macro: '{$SE10.PATH}'
+      value: /status.xml
+      description: Path of the device XML status endpoint.
+    - macro: '{$SE10.SCHEME}'
+      value: http
+      description: Request scheme, HTTP or HTTPS.
+    - macro: '{$SE10.SONDE.MAX.CRIT}'
+      value: '30'
+      description: External probe critical threshold in degrees Celsius.
+    - macro: '{$SE10.SONDE.MAX.WARN}'
+      value: '25'
+      description: External probe warning threshold in degrees Celsius.
+    - macro: '{$SE10.TEMPERATURE.MAX.CRIT}'
+      value: '30'
+      description: Local temperature critical threshold in degrees Celsius.
+    - macro: '{$SE10.TEMPERATURE.MAX.WARN}'
+      value: '25'
+      description: Local temperature warning threshold in degrees Celsius.
+    - macro: '{$SE10.TIMEOUT}'
+      value: 10s
+      description: HTTP request timeout for the SE-10 XML endpoint.
+    valuemaps:
+    - uuid: 0fcd6b6b785d47f0a56b43637e6f4eed
+      name: SE-10 digital input state
+      mappings:
+      - value: '0'
+        newvalue: Open / inactive
+      - value: '1'
+        newvalue: Active
+  graphs:
+  - uuid: f85f9902d03d4a33aa4dc17e68226cc0
+    name: 'SE-10: Temperature'
+    graph_items:
+    - color: 1A7FC1
+      item:
+        host: DCM SE-10 by HTTP
+        key: se10.temperature
+    - sortorder: '1'
+      color: 8A5BC2
+      item:
+        host: DCM SE-10 by HTTP
+        key: se10.dewpoint
+    - sortorder: '2'
+      drawtype: DASHED_LINE
+      color: CC3333
+      item:
+        host: DCM SE-10 by HTTP
+        key: se10.temperature.max
+    - sortorder: '3'
+      drawtype: DASHED_LINE
+      color: '339966'
+      item:
+        host: DCM SE-10 by HTTP
+        key: se10.temperature.min
+  - uuid: a641b0d6346c4872b57da6b94a16beb4
+    name: 'SE-10: Humidity'
+    graph_items:
+    - color: 1A7FC1
+      item:
+        host: DCM SE-10 by HTTP
+        key: se10.humidity
+    - sortorder: '1'
+      drawtype: DASHED_LINE
+      color: CC3333
+      item:
+        host: DCM SE-10 by HTTP
+        key: se10.humidity.max
+    - sortorder: '2'
+      drawtype: DASHED_LINE
+      color: '339966'
+      item:
+        host: DCM SE-10 by HTTP
+        key: se10.humidity.min
+  - uuid: c4e9d1a07b8f4d2ea91c55b0e4d8a177
+    name: 'SE-10: External probe'
+    graph_items:
+    - color: 1A7FC1
+      item:
+        host: DCM SE-10 by HTTP
+        key: se10.sonde
+    - sortorder: '1'
+      drawtype: DASHED_LINE
+      color: CC3333
+      item:
+        host: DCM SE-10 by HTTP
+        key: se10.sonde.max
+    - sortorder: '2'
+      drawtype: DASHED_LINE
+      color: '339966'
+      item:
+        host: DCM SE-10 by HTTP
+        key: se10.sonde.min
+  - uuid: 2bd9220a908e40e6b866f04c307ad884
+    name: 'SE-10: Digital inputs'
+    ymin_type_1: FIXED
+    ymax_type_1: FIXED
+    graph_items:
+    - color: 1A7FC1
+      item:
+        host: DCM SE-10 by HTTP
+        key: se10.input1
+    - sortorder: '1'
+      color: CC6633
+      item:
+        host: DCM SE-10 by HTTP
+        key: se10.input2
