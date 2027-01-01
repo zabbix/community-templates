@@ -1,13 +1,13 @@
-﻿import json
+import json
 import unittest
 from pathlib import Path
 
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 
 TEMPLATE = ROOT / "template_opnsense_by_http_json.yaml"
-FIXTURE = ROOT / "tests" / "gateway-status.json"
+FIXTURE = ROOT / "files" / "tests" / "gateway-status.json"
 
 
 class GatewayTests(unittest.TestCase):
